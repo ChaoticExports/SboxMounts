@@ -1,4 +1,5 @@
 using Sandbox;
+using Sandbox.Npcs;
 
 namespace SboxMounts.ParadoxProject.Echo;
 
@@ -301,12 +302,13 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	void TapeWeapon( PlayerController player )
 	{
 		var active = _playerInventory.IsValid() ? _playerInventory!.ActiveItem : null;
-		// Tools count as empty hands: echoes don't carry them.
-		var source = active.IsValid() && active is BaseCombatWeapon w && !EchoGhost.IsTool( w ) ? EchoGhost.SourceOf( active.GameObject ) : null;
+		var weapon = active.IsValid() ? active as BaseCombatWeapon : null;
+		var source = weapon is not null ? EchoGhost.SourceOf( weapon.GameObject ) : null;
 		var holding = source is not null;
 
+		// Tools are shown in the echo's hand but never used (their effect comes back through the taped spawns/carries).
 		if ( holding && source != _lastWeapon )
-			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Equip, Prefab: source ) );
+			AddAction( new EchoTape.TapedAction( Clock, EchoGhost.IsTool( weapon! ) ? EchoTape.ActionKind.EquipTool : EchoTape.ActionKind.Equip, Prefab: source ) );
 		else if ( !holding && _hadWeapon )
 			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Holster ) );
 
@@ -314,11 +316,17 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		_hadWeapon = holding;
 	}
 
-	/// <summary>Removable props the Sandbox spawners make (root objects tagged "removable" with a Prop).</summary>
-	IEnumerable<GameObject> RemovableProps() => Scene.GetAllComponents<Prop>()
-		.Select( p => p.GameObject.Root )
-		.Where( g => g.IsValid() && g != GameObject && g.Tags.Has( RemovableTag ) )
+	/// <summary>
+	/// What the Sandbox spawners make: root objects tagged "removable" with a Prop (props, ragdolls) or a BaseNpc (NPCs from
+	/// the entity spawner). Death corpses are tagged "removable" too but also "ragdoll": those are leftovers that the reset
+	/// clears (<see cref="IsDebris"/>), not spawns; the echo's copy of the NPC makes its own corpse when it dies again.
+	/// </summary>
+	IEnumerable<GameObject> RemovableProps() => Scene.GetAllComponents<Prop>().Select( p => p.GameObject.Root )
+		.Concat( Scene.GetAllComponents<BaseNpc>().Select( n => n.GameObject.Root ) )
+		.Where( g => g.IsValid() && g != GameObject && g.Tags.Has( RemovableTag ) && !g.Tags.Has( "ragdoll" ) )
 		.Distinct();
+
+	static bool IsNpc( GameObject go ) => go.Components.Get<BaseNpc>( FindMode.EverythingInSelfAndDescendants ) is not null;
 
 	/// <summary>Tape every new removable prop as the player's spawn, with a disabled copy to re-create it from.</summary>
 	void TapeSpawns()
@@ -410,6 +418,9 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	{
 		foreach ( var tape in _catalog )
 		{
+			EchoGhost? echo = null;
+			foreach ( var e in _echoes ) if ( e.IsValid() && e.Tape == tape ) { echo = e; break; }
+			Vector3? beam = null;
 			foreach ( var hold in tape.Holds )
 			{
 				if ( Clock < hold.Start || _released.Contains( hold ) ) continue;
@@ -420,6 +431,7 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 				if ( Clock <= hold.End )
 				{
 					target.WorldTransform = hold.At( Clock );
+					beam = target.WorldPosition;
 					foreach ( var rb in bodies )
 					{
 						rb.MotionEnabled = true;
@@ -439,6 +451,8 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 					rb.AngularVelocity = hold.ReleaseAngularVelocity;
 				}
 			}
+			// Only shows while the echo holds a tool (an E-carry stays bare-handed, as in the game).
+			echo?.SetBeam( beam );
 		}
 	}
 
@@ -515,7 +529,10 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		for ( int i = 0; i < _worldSnapshot.Count; i++ )
 		{
 			var (live, at, template) = _worldSnapshot[i];
-			if ( !live.IsValid() )
+			// An NPC can't be put back by moving it (health, AI state, its target), so it's replaced by a fresh copy.
+			var replace = live.IsValid() && template.IsValid() && IsNpc( live );
+			if ( replace ) live.Destroy();
+			if ( replace || !live.IsValid() )
 			{
 				if ( template.IsValid() && Restore( template, at ) is { } again ) live = again;
 				else continue;
