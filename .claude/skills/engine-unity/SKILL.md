@@ -20,7 +20,7 @@ Vendor **AssetsTools.NET** (MIT) source into the mount (only the reader parts + 
 | SkinnedMeshRenderer + bones | bones via `AddBone`, skin weights on mesh | Bind poses from `m_BindPose`. |
 | AudioClip | `SoundFile`/`SoundStream` | `.resource` holds FSB5 (usually Vorbis). Decode to PCM. |
 | AnimationClip | `AnimationBuilder` | Generic: sample curves per frame. Humanoid muscle clips: defer (tier C). |
-| Scene (`levelN`) | `Scene` | GameObject/Transform/MeshFilter/MeshRenderer → ModelRenderer; colliders → ModelCollider/box/sphere. |
+| Scene (`levelN`) | `SceneLoader<T>` (`engines/Unity/UnityLevelLoader.cs`) | Built: active MeshRenderers → ModelRenderer (per-renderer child model `renderers/<file>/<id>.vmdl`), static ModelCollider only where Unity had a collider, static-batch slices of "Combined Mesh" at the batch root/origin, realtime+mixed lights, `*spawn*` → SpawnPoint. Rotation q → (-z, x, -y, w). |
 
 ## Vertical slice
 1. Open `sharedassets0.assets` read-only, list Texture2D and Mesh objects with names → console command `<ident>_list`.
@@ -33,6 +33,10 @@ Vendor **AssetsTools.NET** (MIT) source into the mount (only the reader parts + 
 - Shared helpers can't call `Log` directly (protected on the mount): use the mount's `Warning(...)` forwarder.
 - `Material.Create` / `Material.Load` / mesh buffers must run on the main thread: `if ( !ThreadSafe.IsMainThread ) await GameTask.MainThread();`.
 - DXT5nm normal maps (X in alpha) need repacking before `g_tNormal`.
+- Mip chains are largest-first in Unity; s&box wants smallest-first (reverse them, as the engine's DDS loader does). Passing them through renders atlases as grey mush.
+- Synty materials use `_Albedo_Map`/`_Normal_Map`; Sidekick uses `_ColorMap`. Sidekick parts use quad topology (2).
+- Static batching: renderers point at a world-space "Combined Mesh" slice (`m_StaticBatchInfo`). Decode the combined mesh once and slice it.
+- A mount assembly's exposed components and console commands enter the game's type library (`Directory.AddTypeAssembly`), so gameplay code can ship in the mount.
 - Resolve PPtrs only against files the mount opened; AssetsTools' `GetDependency` probes the real disk.
 - Names collide across files: prefix with the source file or path id.
 - Stripped type trees in player builds are normal; `classdata.tpk` must match the Unity version family.
