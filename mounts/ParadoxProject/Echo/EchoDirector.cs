@@ -12,7 +12,9 @@ namespace SboxMounts.ParadoxProject.Echo;
 /// Single player, movement only for now: taped interactions (pickups, buttons, shooting) and world reset come next.
 /// Added to every Paradox level by the mount; paradox_echo adds it to any other map.
 /// </summary>
-public sealed class EchoDirector : Component
+// IUpdateSubscriber: s&box only calls OnUpdate on components carrying this marker. Its code generator adds it to
+// game code; a mount DLL built with plain dotnet has to declare it itself.
+public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 {
 	/// <summary>Cycle length; the shipped game uses 300 s.</summary>
 	[Property] public float CycleSeconds { get; set; } = 300f;

@@ -17,6 +17,13 @@ public static class UnityMaterials
 	static readonly string[] NormalTextures = ["_BumpMap", "_NormalMap", "_Normal", "_Normal_Map"];
 	static readonly string[] Tints = ["_BaseColor", "_Color", "_MainColor"];
 
+	static Texture? _flatNormal;
+
+	/// <summary>1x1 tangent-space "straight up" normal (128, 128, 255). Main thread.</summary>
+	static Texture FlatNormal => _flatNormal.IsValid() ? _flatNormal! : (_flatNormal = Texture.Create( 1, 1, ImageFormat.RGBA8888 )
+		.WithData( new byte[] { 128, 128, 255, 255 } )
+		.Finish());
+
 	sealed record Props( string Name, Texture? Color, Texture? Normal, Color Tint, float Roughness, float Metalness );
 
 	/// <summary>
@@ -45,8 +52,13 @@ public static class UnityMaterials
 
 		var material = Material.Create( $"{host.Ident}_{props.Name}_{ptr.PathId}", "shaders/complex.shader" );
 		material.Set( "g_tColor", props.Color ?? Texture.White );
-		if ( props.Normal is not null )
-			material.Set( "g_tNormal", props.Normal );
+		// A runtime complex.shader material leaves every other texture slot on the engine's 2x2 checker, which showed
+		// as a black/white checker in ambient light (AO slot). Bind neutral textures to every slot we don't map.
+		material.Set( "g_tNormal", props.Normal ?? FlatNormal );
+		material.Set( "g_tAmbientOcclusion", Texture.White );
+		material.Set( "g_tMetalness", Texture.White ); // scaled by g_flMetalness
+		material.Set( "g_tTintMask", Texture.White );
+		material.Set( "g_tSelfIllumMask", Texture.Black );
 		material.Set( "g_vColorTint", props.Tint );
 		material.Set( "g_flRoughnessScaleFactor", props.Roughness );
 		material.Set( "g_flMetalness", props.Metalness );
