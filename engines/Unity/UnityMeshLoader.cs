@@ -167,10 +167,9 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 		if ( !staticMesh )
 			builder.WithMass( 20 );
 		var model = builder.Create();
-		// One line per loaded model so a spawn test shows whether physics made it onto the model.
-		var parts = model.Physics?.Parts?.Count ?? 0;
-		var shape = collisionData is not null ? "game collision mesh" : staticMesh ? "static mesh" : collisionVerts.Count >= 4 ? "hull/box" : "none";
-		Host.Info( $"{Path}: collision={shape}, physics parts={parts}, bounds={model.Bounds.Size}" );
+		// Only report models that should have physics but don't (diagnosing "no collision" reports).
+		if ( (model.Physics?.Parts?.Count ?? 0) == 0 && (collisionData is not null || staticMesh || collisionVerts.Count >= 4) )
+			Host.Warning( $"{Path}: collision was added but the model has no physics parts (bounds {model.Bounds.Size})" );
 		return model;
 	}
 }
