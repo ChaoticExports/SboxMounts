@@ -1,3 +1,5 @@
+using Sandbox;
+using SboxMounts.ParadoxProject.Echo;
 using SboxMounts.Unity;
 
 namespace SboxMounts.ParadoxProject;
@@ -12,4 +14,12 @@ public class ParadoxProjectMount : UnityGameMount
 	public override string Title => "The Paradox Project";
 	protected override long AppId => 5008600;
 	protected override string DataFolder => "TheParadoxProject_Data";
+
+	/// <summary>Every Paradox level runs the echo loop.</summary>
+	protected override void OnLevelBuilt( GameObject root, string levelFile )
+	{
+		var echo = new GameObject( true, "Echo Director" );
+		echo.Parent = root;
+		echo.AddComponent<EchoDirector>();
+	}
 }

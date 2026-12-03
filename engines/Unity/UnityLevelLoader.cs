@@ -125,6 +125,9 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 			go.AddComponent<SpawnPoint>();
 		}
 
+		try { Host.OnLevelBuilt( root, _file ); }
+		catch ( Exception e ) { Host.Warning( $"{_title}: game hook failed: {e.Message}" ); }
+
 		Host.Info( $"{_title}: {placements.Count} renderers ({models.Count(m => m.Value is not null)} unique models), {lights.Count} lights, {spawns.Count} spawn points" );
 	}
 

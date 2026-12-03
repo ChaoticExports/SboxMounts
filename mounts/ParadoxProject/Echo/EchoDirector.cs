@@ -1,0 +1,187 @@
+using Sandbox;
+
+namespace SboxMounts.ParadoxProject.Echo;
+
+/// <summary>
+/// The Paradox echo loop, rebuilt for s&box from the game's TimelineInstance / PerformanceRecorder / EchoActor:
+/// a cycle runs for <see cref="CycleSeconds"/> while the local player is taped. When it ends (timer, F6, or
+/// paradox_endcycle) the tape joins the catalog, the player goes back to where the timeline started, and every
+/// earlier run replays as an echo from clock 0, all at once. Collapse (F7, or paradox_collapse) wipes the catalog
+/// and returns to Cycle 1.
+///
+/// Single player, movement only for now: taped interactions (pickups, buttons, shooting) and world reset come next.
+/// Added to every Paradox level by the mount; paradox_echo adds it to any other map.
+/// </summary>
+[Expose]
+public sealed class EchoDirector : Component
+{
+	/// <summary>Cycle length; the shipped game uses 300 s.</summary>
+	[Property] public float CycleSeconds { get; set; } = 300f;
+
+	/// <summary>Taping rate. 20 Hz is plenty for interpolated replay.</summary>
+	[Property] public float SamplesPerSecond { get; set; } = 20f;
+
+	/// <summary>Oldest echoes drop off past this many, to keep the replay cheap.</summary>
+	[Property] public int MaxEchoes { get; set; } = 16;
+
+	public int Cycle { get; private set; } = 1;
+	public float Clock { get; private set; }
+	public IReadOnlyList<EchoTape> Catalog => _catalog;
+
+	readonly List<EchoTape> _catalog = new();
+	readonly List<EchoGhost> _echoes = new();
+	EchoTape _recording;
+	float _nextSample;
+	Transform? _timelineStart;
+	Angles _startLook;
+
+	protected override void OnUpdate()
+	{
+		if ( IsProxy ) return;
+
+		var player = FindPlayer();
+		if ( player is null )
+		{
+			DrawHud( "Waiting for a player..." );
+			return;
+		}
+
+		if ( _timelineStart is null )
+		{
+			_timelineStart = player.WorldTransform;
+			_startLook = player.EyeAngles;
+			BeginCycle();
+		}
+
+		if ( Input.Keyboard.Pressed( "F6" ) ) { EndCycle(); return; }
+		if ( Input.Keyboard.Pressed( "F7" ) ) { Collapse(); return; }
+
+		Clock += Time.Delta;
+
+		if ( Clock >= _nextSample )
+		{
+			_recording.Samples.Add( new EchoTape.Sample(
+				Clock, player.WorldPosition, player.WorldRotation.Yaw(), player.EyeAngles,
+				player.Velocity, player.IsOnGround, player.IsDucking ) );
+			_nextSample = Clock + 1f / Math.Max( SamplesPerSecond, 1f );
+		}
+
+		foreach ( var echo in _echoes )
+			echo.Apply( Clock );
+
+		if ( Clock >= CycleSeconds )
+		{
+			EndCycle();
+			return;
+		}
+
+		DrawHud( null );
+	}
+
+	/// <summary>Finish this cycle: keep the tape, reset to the timeline start, replay every run so far.</summary>
+	public void EndCycle()
+	{
+		if ( _recording is not null && _recording.Samples.Count > 1 )
+		{
+			_catalog.Add( _recording );
+			while ( _catalog.Count > MaxEchoes ) _catalog.RemoveAt( 0 );
+		}
+		Cycle++;
+		BeginCycle();
+	}
+
+	/// <summary>Collapse the timeline: forget every echo and start over at Cycle 1.</summary>
+	public void Collapse()
+	{
+		_catalog.Clear();
+		Cycle = 1;
+		BeginCycle();
+	}
+
+	void BeginCycle()
+	{
+		Clock = 0;
+		_nextSample = 0;
+		_recording = new EchoTape { Cycle = Cycle };
+
+		var player = FindPlayer();
+		if ( player is not null && _timelineStart is { } start )
+		{
+			player.WorldPosition = start.Position;
+			player.WorldRotation = start.Rotation;
+			player.EyeAngles = _startLook;
+		}
+
+		foreach ( var echo in _echoes )
+			if ( echo.IsValid() ) echo.GameObject.Destroy();
+		_echoes.Clear();
+
+		if ( _catalog.Count == 0 ) return;
+
+		var (body, clothing) = Appearance( player );
+		foreach ( var tape in _catalog )
+		{
+			var go = new GameObject( true, $"Echo (cycle {tape.Cycle})" );
+			var echo = go.AddComponent<EchoGhost>();
+			echo.Tape = tape;
+			echo.Setup( body, clothing );
+			echo.Apply( 0 );
+			_echoes.Add( echo );
+		}
+	}
+
+	/// <summary>Echoes wear the player's own body and clothing; the citizen if there's no body to copy.</summary>
+	static (Model Body, List<Model> Clothing) Appearance( PlayerController player )
+	{
+		var renderer = player?.Renderer;
+		var body = renderer?.Model ?? Model.Load( "models/citizen/citizen.vmdl" );
+		var clothing = new List<Model>();
+		if ( renderer.IsValid() )
+		{
+			foreach ( var r in renderer.GameObject.Components.GetAll<SkinnedModelRenderer>( FindMode.InDescendants ) )
+				if ( r != renderer && r.Model is not null ) clothing.Add( r.Model );
+		}
+		return (body, clothing);
+	}
+
+	PlayerController FindPlayer() =>
+		Scene.GetAllComponents<PlayerController>().FirstOrDefault( p => p.IsValid() && !p.IsProxy && p.Enabled );
+
+	void DrawHud( string? message )
+	{
+		var camera = Scene.Camera;
+		if ( !camera.IsValid() ) return;
+		var hud = camera.Hud;
+		var center = new Vector2( Screen.Width * 0.5f, 24 );
+
+		if ( message is not null )
+		{
+			hud.DrawText( message, 22, Color.White, center, TextFlag.CenterTop );
+			return;
+		}
+
+		var left = Math.Max( 0, CycleSeconds - Clock );
+		var urgent = left <= 30;
+		var time = $"{(int)left / 60}:{(int)left % 60:00}";
+		var color = urgent ? new Color( 1f, 0.35f, 0.3f ) : Color.White;
+		hud.DrawText( $"CYCLE {Cycle}    {time}    ECHOES {_echoes.Count}", 30, color, center, TextFlag.CenterTop );
+		hud.DrawText( "F6  End Cycle      F7  Collapse Timeline", 16, Color.White.WithAlpha( 0.7f ), center + new Vector2( 0, 40 ), TextFlag.CenterTop );
+	}
+
+	[ConCmd( "paradox_echo", Help = "Start the Paradox echo loop on the current map" )]
+	public static void StartOnThisMap()
+	{
+		var scene = Game.ActiveScene;
+		if ( scene is null ) return;
+		if ( scene.GetAllComponents<EchoDirector>().Any() ) { Log.Info( "The echo loop is already running here." ); return; }
+		var go = scene.CreateObject( true );
+		go.Name = "Echo Director";
+		go.AddComponent<EchoDirector>();
+	}
+
+	[ConCmd( "paradox_endcycle", Help = "End the current cycle; your run becomes an echo" )]
+	public static void EndCycleCommand() => Game.ActiveScene?.GetAllComponents<EchoDirector>().FirstOrDefault()?.EndCycle();
+
+	[ConCmd( "paradox_collapse", Help = "Collapse the timeline: clear all echoes and return to Cycle 1" )]
+	public static void CollapseCommand() => Game.ActiveScene?.GetAllComponents<EchoDirector>().FirstOrDefault()?.Collapse();
+}
