@@ -267,8 +267,9 @@ public abstract class UnityGameMount : BaseGameMount
 			var mat = Assets.GetBaseField( inst, material.PathId );
 			return mat["m_SavedProperties"]["m_TexEnvs.Array"].Children.Any( p => p["second"]["m_Texture"]["m_PathID"].AsLong != 0 );
 		}
-		catch
+		catch ( Exception e )
 		{
+			Log.Warning( $"{Title}: material {material.FilePath}:{material.PathId} unreadable: {e.Message}" );
 			return false;
 		}
 	}

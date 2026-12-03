@@ -36,6 +36,6 @@ Dylan spawns props in Sandbox (mounts tab → The Paradox Project). Fix loader b
 - Not mapped yet: texture tiling/offset (`m_Scale`/`m_Offset`), alpha clip and transparency, smoothness from metallic/albedo alpha.
 - DXT5nm normal maps are skipped until a BC3 decode + repack exists.
 - Non-triangle submeshes (strips, quads) are skipped with a warning.
-- One convex hull per model; large or concave props need better collision later.
+- One convex hull per model; large or concave props need better collision later. (Update, PR #3: game `*_Convex` meshes are used when present, buildings/environment get static mesh collision, flat meshes a thin box.)
 - Lesson: `Material.Create`/`Material.Load` assert the main thread; hop with `await GameTask.MainThread()` (tw3 does the same).
 - Lesson: Unity texture bytes + UVs pass straight through to s&box; only exporters that flip pixel rows need a V flip.

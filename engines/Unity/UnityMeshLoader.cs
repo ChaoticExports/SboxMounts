@@ -121,33 +121,43 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 		}
 
 		// Physics so the prop can be spawned and picked up in Sandbox.
+		// AddCollision* only records shapes; the native hull is cooked inside builder.Create(), so a degenerate
+		// (flat) hull can't be caught here. Guard with the thinnest dimension and use a thin box instead.
 		if ( !ThreadSafe.IsMainThread )
 			await GameTask.MainThread();
-		try
+		const float MinHullThickness = 0.05f; // inches
+		var staticMesh = false;
+
+		void HullOrBox( List<Vector3> points )
 		{
-			if ( collisionData is not null && collisionData.Positions.Length >= 4 )
-			{
-				// The game's own collision mesh (Synty ships *_Convex hulls for weapons and many props).
-				builder.AddCollisionHull( collisionData.Positions.ToList() );
-			}
-			else if ( _staticCollision && collisionIdx.Count >= 3 )
-			{
-				// Buildings and terrain pieces: exact triangles so doors and interiors are walkable.
-				builder.AddCollisionMesh( collisionVerts, collisionIdx );
-			}
-			else if ( collisionVerts.Count >= 4 )
-			{
-				// Everything else: convex hull of the render vertices. No thickness cutoff any more: thin props
-				// (planks, signs, clothing) still get a hull; truly flat ones throw and are caught below.
-				builder.AddCollisionHull( collisionVerts );
-			}
-		}
-		catch ( Exception e )
-		{
-			Host.Warning( $"{Path}: collision skipped: {e.Message}" );
+			var bounds = BBox.FromPoints( points );
+			var size = bounds.Size;
+			if ( Math.Min( size.x, Math.Min( size.y, size.z ) ) > MinHullThickness )
+				builder.AddCollisionHull( points );
+			else
+				builder.AddCollisionBox( Vector3.Max( size * 0.5f, new Vector3( MinHullThickness ) ), bounds.Center );
 		}
 
-		builder.WithMass( 20 );
+		if ( collisionData is not null && collisionData.Positions.Length >= 4 )
+		{
+			// The game's own collision mesh (Synty ships *_Convex hulls for weapons and many props).
+			HullOrBox( collisionData.Positions.ToList() );
+		}
+		else if ( _staticCollision && collisionIdx.Count >= 3 )
+		{
+			// Buildings and terrain pieces: exact triangles so doors and interiors are walkable.
+			// Mesh collision can't be simulated, so these are static (no mass).
+			builder.AddCollisionMesh( collisionVerts, collisionIdx );
+			staticMesh = true;
+		}
+		else if ( collisionVerts.Count >= 4 )
+		{
+			// Everything else: convex hull of the render vertices, or a thin box for flat meshes.
+			HullOrBox( collisionVerts );
+		}
+
+		if ( !staticMesh )
+			builder.WithMass( 20 );
 		return builder.Create();
 	}
 }
@@ -331,7 +341,11 @@ public sealed class UnityMeshData
 			{
 				// Quads (a, b, c, d) -> triangles (a, b, c) and (a, c, d), same winding as Unity's triangles.
 				// Sidekick character parts use quads for their main surface.
-				if ( count % 4 != 0 ) throw new InvalidDataException( $"{name}: quad submesh {subIndex} has {count} indices" );
+				if ( count % 4 != 0 )
+				{
+					host.Warning( $"{name}: quad submesh {subIndex} has {count} indices (not a multiple of 4), skipped" );
+					continue;
+				}
 				var tris = new int[count / 4 * 6];
 				for ( int q = 0, t = 0; q < count; q += 4, t += 6 )
 				{

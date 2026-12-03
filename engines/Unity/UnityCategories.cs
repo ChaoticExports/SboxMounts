@@ -38,6 +38,7 @@ public static partial class UnityCategories
 		if ( n.StartsWith( "SK_" ) )
 		{
 			var faction = n.Split( '_' ) is { Length: > 2 } parts ? parts[1].ToLowerInvariant() : "misc";
+			if ( faction.Length == 0 || !faction.All( char.IsLetterOrDigit ) ) faction = "misc";
 			return new( $"parts/sidekick/{faction}", true, false );
 		}
 
