@@ -103,6 +103,17 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 	{
 		if ( Tape is null || _anim is null || _dead ) return;
 
+		// A run that ended in death: drop at its end even if a frame hitch skipped past the Death action's moment.
+		if ( time > Tape.Length && Tape.Samples.Count > 0 && time >= Tape.Samples[0].Time && Tape.Actions.Any( a => a.Kind == EchoTape.ActionKind.Death ) )
+		{
+			if ( _finished ) { _finished = false; GameObject.Enabled = true; }
+			var end = Tape.At( Tape.Length );
+			WorldPosition = end.Position;
+			WorldRotation = Rotation.FromYaw( end.Yaw );
+			Die( null, "its run's death" );
+			return;
+		}
+
 		// Not out of the spawn room yet (the run's exit time), or the recorded run is over: the echo isn't there.
 		if ( Tape.Samples.Count == 0 || time < Tape.Samples[0].Time || time > Tape.Length + 0.5f )
 		{
@@ -124,7 +135,7 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 		_anim.WithLook( _pose.Look.Forward );
 		UpdateHold();
 
-		while ( _nextAction < Tape.Actions.Count && Tape.Actions[_nextAction].Time <= time )
+		while ( !_dead && _nextAction < Tape.Actions.Count && Tape.Actions[_nextAction].Time <= time )
 		{
 			var action = Tape.Actions[_nextAction++];
 			try { Redo( action ); }
@@ -148,6 +159,10 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 					if ( item.IsValid() ) _inventory.Switch( item );
 					break;
 				}
+			case EchoTape.ActionKind.Death:
+				// The run's player died here: drop where the replay stands.
+				Die( null, "its run's death" );
+				break;
 			case EchoTape.ActionKind.Holster:
 				_inventory.ForceHolster();
 				ShowTool( null );
@@ -294,19 +309,64 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 		Health -= damage.Damage;
 		if ( Health > 0 ) return;
 
-		// Down: holster, drop the collider, and let the body fall as a ragdoll where it stands.
+		Die( damage, damage.Attacker?.Name ?? "something" );
+	}
+
+	/// <summary>
+	/// Down: leave a body and go. The body is a separate ragdoll prop posed like the echo (as BaseNpc.CreateRagdoll
+	/// does), tagged "ragdoll" so the world reset clears it next cycle; the echo itself is hidden for the rest of the cycle.
+	/// </summary>
+	void Die( DamageInfo? damage, string cause )
+	{
+		if ( _dead ) return;
 		_dead = true;
-		EchoDirector.EchoLog.Info( $"Echo (cycle {Tape?.Cycle}) killed by {damage.Attacker?.Name ?? "something"}" );
+		EchoDirector.EchoLog.Info( $"{GameObject.Name} killed by {cause}" );
+		try { MakeBody( damage ); }
+		catch ( Exception e ) { EchoDirector.EchoLog.Warning( $"{GameObject.Name}: couldn't leave a body: {e.Message}" ); }
 		_inventory.ForceHolster();
 		ShowTool( null );
 		SetBeam( null );
-		_collider.Enabled = false;
-		_anim.Enabled = false;
-		var physics = AddComponent<ModelPhysics>();
-		physics.Renderer = _body;
-		physics.Model = _body.Model;
+		GameObject.Enabled = false;
+	}
+
+	void MakeBody( DamageInfo? damage )
+	{
+		if ( !_body.IsValid() || _body.Model is null ) return;
+		var go = Scene.CreateObject( false );
+		go.Name = $"{GameObject.Name} body";
+		go.Tags.Add( "ragdoll" );
+		go.WorldTransform = WorldTransform;
+
+		var prop = go.AddComponent<Prop>();
+		prop.Model = _body.Model;
+		prop.BodyGroups = _body.BodyGroups;
+		prop.MaterialGroup = _body.MaterialGroup;
+		prop.Tint = _body.Tint;
+		// The prop builds its renderer and ModelPhysics on enable, deferred to the end of the batch.
+		using ( Scene.BatchGroup() ) go.Enabled = true;
+
+		var main = go.Components.Get<SkinnedModelRenderer>();
+		if ( main.IsValid() )
+		{
+			main.CopyFrom( _body );
+			main.UseAnimGraph = false;
+			foreach ( var piece in GameObject.Children )
+			{
+				if ( piece.Components.Get<SkinnedModelRenderer>() is not { } clothing || clothing.BoneMergeTarget != _body ) continue;
+				var copy = Scene.CreateObject( true );
+				copy.Name = piece.Name;
+				copy.Parent = go;
+				var r = copy.AddComponent<SkinnedModelRenderer>();
+				r.CopyFrom( clothing );
+				r.BoneMergeTarget = main;
+			}
+		}
+
+		var physics = go.Components.Get<ModelPhysics>();
+		if ( !physics.IsValid() ) return;
+		physics.CopyBonesFrom( _body, true );
 		// The hit's push goes to the body part nearest the hit, not to every part.
-		if ( damage.Impulse is { } impulse )
+		if ( damage?.Impulse is { } impulse )
 		{
 			var hit = damage.Position;
 			var nearest = physics.Bodies.Where( b => b.Component.IsValid() )

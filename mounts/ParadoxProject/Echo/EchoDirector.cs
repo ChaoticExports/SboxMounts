@@ -18,7 +18,7 @@ namespace SboxMounts.ParadoxProject.Echo;
 /// </summary>
 // IUpdateSubscriber: s&box only calls OnUpdate on components carrying this marker. Its code generator adds it to
 // game code; a mount DLL built with plain dotnet has to declare it itself.
-public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
+public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber, Component.IDamageable.IEvents
 {
 	/// <summary>Cycle length; the shipped game uses 300 s.</summary>
 	[Property] public float CycleSeconds { get; set; } = 300f;
@@ -60,7 +60,13 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	// Decals and root objects that existed when the timeline started; anything newer of those kinds is cleared each cycle.
 	readonly HashSet<GameObject> _baselineDecals = new(), _baselineRoots = new();
 	// This run's spawns (live object -> index), and each echo's re-created copies (index -> object).
-	readonly Dictionary<GameObject, int> _tapedSpawns = new();
+	// The tape is the run that spawned it: a run that ended in death keeps taping what happens to its spawns.
+	readonly Dictionary<GameObject, (EchoTape Tape, int Index)> _tapedSpawns = new();
+	// Runs of this cycle that ended with the player's death, committed with the current one at End Cycle.
+	readonly List<EchoTape> _deadRuns = new();
+	(string Players, string Npcs)? _corpseSettings;
+	// Taped spawns that died (an NPC killed, a prop broken) rather than being undone or removed.
+	readonly HashSet<GameObject> _diedSpawns = new();
 	int _spawnCount;
 	readonly Dictionary<EchoTape, Dictionary<int, GameObject>> _echoCopies = new();
 	EchoTape.Hold? _hold;
@@ -95,6 +101,8 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		var player = FindPlayer();
 		if ( player != _lastPlayer )
 		{
+			// The taped player is gone (died; Sandbox respawns a new one): the run ends here, as in the game.
+			if ( _lastPlayer is not null && _taping && _recording is not null ) PlayerDied();
 			_lastPlayer = player;
 			EchoLog.Info( player is null ? "Echo director: no local player" : $"Echo director: taping player '{player.GameObject.Name}'" );
 			if ( player is not null )
@@ -105,9 +113,17 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 					?? player.GameObject.Root.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants );
 			}
 		}
+		if ( player is null && _timelineStart is not null )
+		{
+			// The loop keys work while dead too.
+			if ( Input.Keyboard.Pressed( EndCycleKey ) ) { EndCycle(); return; }
+			if ( Input.Keyboard.Pressed( CollapseKey ) ) { Collapse(); return; }
+		}
 		if ( player is null )
 		{
-			DrawHud( "Waiting for a player..." );
+			// Dead and not respawned yet: the cycle goes on (echoes, their spawns) but nothing is taped.
+			if ( _timelineStart is not null && (_catalog.Count > 0 || _deadRuns.Count > 0) ) Advance();
+			DrawHud( _timelineStart is null ? "Waiting for a player..." : null );
 			return;
 		}
 
@@ -118,6 +134,7 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			_playerSnapshot = EchoPlayerState.Take( player, _playerInventory );
 			EchoLog.Info( $"Timeline start: player has {_playerSnapshot.Weapons.Count} weapons, health {_playerSnapshot.Health?.ToString() ?? "n/a"}; in safe room: {(SafeRoom is null ? "no safe room" : InSafeRoom( player ).ToString())}" );
 			SnapshotWorld();
+			KeepCorpses();
 			BeginCycle();
 		}
 
@@ -141,8 +158,8 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 				_nextSample = Clock;
 				if ( SafeRoom is not null ) EchoLog.Info( $"Left the safe room at {Clock:0.0}s: taping Cycle {Cycle}" );
 			}
-			// Cycle 1 with nothing to replay: the clock waits for the exit, as in the game.
-			else if ( _catalog.Count == 0 ) return;
+			// Cycle 1 with nothing to replay: the clock waits for the exit, as in the game (once a run has died, it runs on).
+			else if ( _catalog.Count == 0 && _deadRuns.Count == 0 ) return;
 		}
 
 		if ( _taping )
@@ -166,7 +183,20 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			}
 		}
 
+		Advance();
+	}
+
+	/// <summary>Run the cycle clock and the replay.</summary>
+	void Advance()
+	{
 		Clock += Time.Delta;
+
+		// Spawns of runs that ended in death keep taping how they go (the barrel the dead player shot still explodes).
+		if ( !_taping && Clock >= _nextPropScan )
+		{
+			TapeDespawns();
+			_nextPropScan = Clock + 0.1f;
+		}
 
 		foreach ( var echo in _echoes )
 			echo.Apply( Clock );
@@ -175,6 +205,51 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 
 		if ( Clock >= CycleSeconds )
 			EndCycle();
+	}
+
+	/// <summary>
+	/// Bodies stay for the cycle, as in the game: Sandbox otherwise removes the player's corpse on respawn and NPC corpses
+	/// after 30 s. The world reset clears "ragdoll" roots each cycle. The old values come back when the level unloads.
+	/// </summary>
+	void KeepCorpses()
+	{
+		try
+		{
+			_corpseSettings ??= (ConsoleSystem.GetValue( "sandbox.keepcorpses.players", "" ), ConsoleSystem.GetValue( "sandbox.keepcorpses.npcs", "" ));
+			ConsoleSystem.SetValue( "sandbox.keepcorpses.players", true );
+			ConsoleSystem.SetValue( "sandbox.keepcorpses.npcs", true );
+		}
+		catch ( Exception e ) { EchoLog.Warning( $"Couldn't keep corpses (not the Sandbox gamemode?): {e.Message}" ); }
+	}
+
+	void RestoreCorpseSettings()
+	{
+		if ( _corpseSettings is not { } old ) return;
+		_corpseSettings = null;
+		try
+		{
+			if ( !string.IsNullOrEmpty( old.Players ) ) ConsoleSystem.SetValue( "sandbox.keepcorpses.players", old.Players );
+			if ( !string.IsNullOrEmpty( old.Npcs ) ) ConsoleSystem.SetValue( "sandbox.keepcorpses.npcs", old.Npcs );
+		}
+		catch ( Exception e ) { EchoLog.Warning( $"Couldn't restore the corpse settings: {e.Message}" ); }
+	}
+
+	/// <summary>
+	/// The player died: tape the death and close this run. The respawned player's next exit from the safe room starts a
+	/// new run of the same cycle; its echo drops dead at this moment, and its body stays until the reset.
+	/// </summary>
+	void PlayerDied()
+	{
+		EndHold();
+		AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Death ) );
+		EchoLog.Info( $"Player died at {Clock:0.0}s: run {_recording.Run} of Cycle {Cycle} ends ({_recording.Samples.Count} samples)" );
+		if ( _recording.Samples.Count > 1 ) _deadRuns.Add( _recording );
+		else _recording.Dispose();
+		_recording = new EchoTape { Cycle = Cycle, Run = _recording.Run + 1 };
+		_taping = false;
+		_lastWeapon = null;
+		_hadWeapon = false;
+		_spawnCount = 0;
 	}
 
 	/// <summary>The game's test: feet + 0.9 m inside the zone shrunk by 0.1 m.</summary>
@@ -193,12 +268,11 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	{
 		EndHold();
 		EchoLog.Info( $"End Cycle {Cycle}: {_recording?.Samples.Count ?? 0} samples, {_recording?.Actions.Count ?? 0} actions, {_recording?.Holds.Count ?? 0} carries, {_catalog.Count} echoes in catalog" );
-		if ( _recording is not null && _recording.Samples.Count > 1 )
-		{
-			_catalog.Add( _recording );
-			while ( _catalog.Count > MaxEchoes ) { _catalog[0].Dispose(); _catalog.RemoveAt( 0 ); }
-		}
+		_catalog.AddRange( _deadRuns );
+		_deadRuns.Clear();
+		if ( _recording is not null && _recording.Samples.Count > 1 ) _catalog.Add( _recording );
 		else _recording?.Dispose();
+		while ( _catalog.Count > MaxEchoes ) { _catalog[0].Dispose(); _catalog.RemoveAt( 0 ); }
 		_recording = null;
 		Cycle++;
 		BeginCycle();
@@ -210,6 +284,8 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		EchoLog.Info( "Collapse Timeline" );
 		foreach ( var tape in _catalog ) tape.Dispose();
 		_catalog.Clear();
+		foreach ( var tape in _deadRuns ) tape.Dispose();
+		_deadRuns.Clear();
 		_recording?.Dispose();
 		_recording = null;
 		Cycle = 1;
@@ -228,6 +304,7 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		_taping = false;
 		_spawnCount = 0;
 		_tapedSpawns.Clear();
+		_diedSpawns.Clear();
 		_echoCopies.Clear();
 		_hold = null;
 		_holdTarget = null;
@@ -261,7 +338,7 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		{
 			// Created in the director's own scene and parented to it, so they go away with it.
 			var go = Scene.CreateObject( true );
-			go.Name = $"Echo (cycle {tape.Cycle})";
+			go.Name = tape.Run > 1 ? $"Echo (cycle {tape.Cycle}, run {tape.Run})" : $"Echo (cycle {tape.Cycle})";
 			go.Parent = GameObject;
 			var echo = go.AddComponent<EchoGhost>();
 			echo.Tape = tape;
@@ -278,7 +355,9 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			if ( echo.IsValid() ) echo.GameObject.Destroy();
 		_echoes.Clear();
 		foreach ( var tape in _catalog ) tape.Dispose();
+		foreach ( var tape in _deadRuns ) tape.Dispose();
 		_recording?.Dispose();
+		RestoreCorpseSettings();
 		foreach ( var (_, _, template) in _worldSnapshot )
 			if ( template.IsValid() ) template.Destroy();
 	}
@@ -289,13 +368,14 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	internal void TapeShot( bool secondary, Ray aim ) =>
 		AddAction( new EchoTape.TapedAction( Clock, secondary ? EchoTape.ActionKind.Secondary : EchoTape.ActionKind.Primary, Aim: aim ) );
 
-	void AddAction( EchoTape.TapedAction action )
+	void AddAction( EchoTape.TapedAction action, EchoTape? tape = null )
 	{
-		if ( _recording is null ) return;
+		tape ??= _recording;
+		if ( tape is null ) return;
 		// Keep the list in time order even if an event lands mid-frame.
-		if ( _recording.Actions.Count > 0 && _recording.Actions[^1].Time > action.Time )
-			action = action with { Time = _recording.Actions[^1].Time };
-		_recording.Actions.Add( action );
+		if ( tape.Actions.Count > 0 && tape.Actions[^1].Time > action.Time )
+			action = action with { Time = tape.Actions[^1].Time };
+		tape.Actions.Add( action );
 	}
 
 	/// <summary>Tape weapon switches by watching what the player holds (the first frame tapes what they start with).</summary>
@@ -337,7 +417,10 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			var template = Template( go );
 			if ( template is null ) continue;
 			var index = _spawnCount++;
-			_tapedSpawns[go] = index;
+			_tapedSpawns[go] = (_recording, index);
+			// Props don't raise IDamageable.IEvents.OnDied; their break callback says it broke rather than was undone.
+			if ( go.Components.Get<Prop>( FindMode.EverythingInSelfAndDescendants ) is { } prop )
+				prop.OnPropBreak += () => _diedSpawns.Add( go );
 			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Spawn, Template: template, At: go.WorldTransform, Index: index ) );
 			EchoLog.Info( $"Taped spawn #{index} '{go.Name}' at {Clock:0.0}s" );
 		}
@@ -346,19 +429,21 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	/// <summary>A spawn that's gone (undo, remover, broken) is taped so the echo's copy goes at the same moment.</summary>
 	void TapeDespawns()
 	{
-		foreach ( var (go, index) in _tapedSpawns.ToList() )
+		foreach ( var (go, (tape, index)) in _tapedSpawns.ToList() )
 		{
 			if ( go.IsValid() ) continue;
 			_tapedSpawns.Remove( go );
-			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Despawn, Index: index ) );
-			EchoLog.Info( $"Taped despawn #{index} at {Clock:0.0}s" );
+			var died = _diedSpawns.Remove( go );
+			AddAction( new EchoTape.TapedAction( Clock, died ? EchoTape.ActionKind.Kill : EchoTape.ActionKind.Despawn, Index: index ), tape );
+			EchoLog.Info( $"Taped {(died ? "death" : "despawn")} #{index} at {Clock:0.0}s" );
 		}
 	}
 
 	/// <summary>Which prop this is in tape terms: a spawn index of this run, or -2 - i for world snapshot prop i.</summary>
 	int? PropRef( GameObject go )
 	{
-		if ( _tapedSpawns.TryGetValue( go, out var index ) ) return index;
+		// Another run's spawn has no index on this run's tape.
+		if ( _tapedSpawns.TryGetValue( go, out var spawn ) ) return spawn.Tape == _recording ? spawn.Index : null;
 		for ( int i = 0; i < _worldSnapshot.Count; i++ )
 			if ( _worldSnapshot[i].Live == go ) return -2 - i;
 		return null;
@@ -474,9 +559,47 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 				else if ( a.Kind == EchoTape.ActionKind.Despawn && _echoCopies.TryGetValue( tape, out var made )
 					&& made.Remove( a.Index, out var copy ) && copy.IsValid() )
 					copy.Destroy();
+				else if ( a.Kind == EchoTape.ActionKind.Kill && _echoCopies.TryGetValue( tape, out var mine )
+					&& mine.Remove( a.Index, out var victim ) && victim.IsValid() )
+					Kill( victim, _echoes.FirstOrDefault( e => e.IsValid() && e.Tape == tape )?.GameObject );
 			}
 			_spawnCursor[tape] = i;
 		}
+	}
+
+	/// <summary>
+	/// A taped spawn died in the run (shot, blown up): note it, so its despawn is taped as a death and the echo's copy
+	/// dies too, leaving its body, instead of vanishing. NPC AI isn't replayed, so the echo's own shots can miss it.
+	/// </summary>
+	void Component.IDamageable.IEvents.OnDied( Component.IDamageable.DeathEvent e )
+	{
+		var root = e.Victim.IsValid() ? e.Victim.Root : null;
+		if ( root is not null && _tapedSpawns.ContainsKey( root ) ) _diedSpawns.Add( root );
+	}
+
+	/// <summary>
+	/// Kill an echo's copy the game's way: an NPC takes a lethal hit from that echo (ragdoll), a prop breaks (gibs,
+	/// explosion). Anything else that can't be hurt is removed.
+	/// </summary>
+	void Kill( GameObject victim, GameObject? attacker )
+	{
+		var hit = new DamageInfo( 0f, attacker, null ) { Position = victim.WorldPosition + Vector3.Up * 40f };
+		try
+		{
+			if ( victim.Components.Get<BaseNpc>( FindMode.EverythingInSelfAndDescendants ) is { } npc )
+			{
+				hit.Damage = npc.Health + 10000f;
+				((Component.IDamageable)npc).OnDamage( hit );
+			}
+			else if ( victim.Components.Get<Prop>( FindMode.EverythingInSelfAndDescendants ) is { } prop ) prop.Kill( hit );
+			else if ( victim.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndDescendants ) is { } other )
+			{
+				hit.Damage = 1e6f;
+				other.OnDamage( hit );
+			}
+			else victim.Destroy();
+		}
+		catch ( Exception ex ) { EchoLog.Warning( $"Couldn't kill '{victim.Name}': {ex.Message}" ); }
 	}
 
 	GameObject? Template( GameObject go )
