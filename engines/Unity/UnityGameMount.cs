@@ -81,12 +81,13 @@ public abstract class UnityGameMount : BaseGameMount
 		files.Add( "globalgamemanagers" );
 		// Unity's built-ins: Cube/Cylinder/Sphere/Quad/Plane meshes and default materials. Scenes reference them as
 		// "Library/unity default resources" and "Resources/unity_builtin_extra"; PPtrs resolve by file name.
-		files.Add( "Resources/unity default resources" );
-		files.Add( "Resources/unity_builtin_extra" );
 
 		var loaded = new List<AssetsFileInstance>();
 		// Sorted so resource paths (and their _<pathId> collision suffixes) are stable between runs.
-		foreach ( var relative in files.Distinct( StringComparer.OrdinalIgnoreCase ).Order( StringComparer.OrdinalIgnoreCase ) )
+		// Built-ins go last so the game's own assets keep their plain resource paths (a game "Cube" stays models/.../cube).
+		var ordered = files.Distinct( StringComparer.OrdinalIgnoreCase ).Order( StringComparer.OrdinalIgnoreCase )
+			.Concat( ["Resources/unity default resources", "Resources/unity_builtin_extra"] );
+		foreach ( var relative in ordered )
 		{
 			var path = $"{DataFolder}/{relative}";
 			var name = relative.Contains( '/' ) ? relative[(relative.LastIndexOf( '/' ) + 1)..] : relative;

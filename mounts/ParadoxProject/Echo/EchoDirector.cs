@@ -42,7 +42,7 @@ public sealed class EchoDirector : Component
 
 	internal static readonly Sandbox.Diagnostics.Logger EchoLog = new( "ParadoxEcho" );
 	bool _loggedFirstUpdate, _loggedNoCamera;
-	PlayerController _lastPlayer;
+	PlayerController? _lastPlayer;
 
 	protected override void OnStart() => EchoLog.Info( $"Echo director started in '{Scene?.Name}' (proxy={IsProxy})" );
 
