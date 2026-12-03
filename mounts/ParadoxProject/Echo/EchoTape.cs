@@ -11,7 +11,8 @@ public sealed class EchoTape
 {
 	public readonly record struct Sample( float Time, Vector3 Position, float Yaw, Angles Look, Vector3 Velocity, bool Grounded, bool Ducking );
 
-	public enum ActionKind { Equip, Holster, Primary, Secondary, Spawn, Despawn }
+	/// <summary>EquipTool: a Sandbox tool (physgun, toolgun...) shown in the echo's hand but never fired.</summary>
+	public enum ActionKind { Equip, Holster, Primary, Secondary, Spawn, Despawn, EquipTool }
 
 	/// <param name="Prefab">Equip: the weapon prefab path.</param>
 	/// <param name="Aim">Primary/Secondary: the aim ray the shot left on.</param>
