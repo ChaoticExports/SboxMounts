@@ -30,4 +30,12 @@ Wrote a shared Unity engine base (`engines/Unity`) with vendored AssetsTools.NET
 - mount template: `Mount` must not be `async`; no global `Log`.
 
 ## Next step
-Dylan spawns props in Sandbox (mounts tab → The Paradox Project). Fix loader bugs found there (axis/scale, UV flip, tangent sign, material params), then skinned meshes.
+Dylan spawns props in Sandbox (mounts tab → The Paradox Project). Fix loader bugs found there (axis/scale, texture orientation, tangent sign, material params), then skinned meshes.
+
+## Review findings carried forward (PR #2)
+- Not mapped yet: texture tiling/offset (`m_Scale`/`m_Offset`), alpha clip and transparency, smoothness from metallic/albedo alpha.
+- DXT5nm normal maps are skipped until a BC3 decode + repack exists.
+- Non-triangle submeshes (strips, quads) are skipped with a warning.
+- One convex hull per model; large or concave props need better collision later.
+- Lesson: `Material.Create`/`Material.Load` assert the main thread; hop with `await GameTask.MainThread()` (tw3 does the same).
+- Lesson: Unity texture bytes + UVs pass straight through to s&box; only exporters that flip pixel rows need a V flip.

@@ -36,6 +36,10 @@ public abstract class UnityGameMount : BaseGameMount
 	/// <summary>Lets loaders and helpers log through this mount's own (protected) logger.</summary>
 	internal void Warning( string message ) => Log.Warning( message );
 
+	/// <summary>Per-mount caches, cleared in Shutdown. Textures: guarded by Gate. Materials: main thread only.</summary>
+	internal readonly Dictionary<(string File, long PathId), Texture?> TextureCache = new();
+	internal readonly Dictionary<(string File, long PathId), Material> MaterialCache = new();
+
 	/// <summary>Mesh path id (per file) to the materials of the first MeshRenderer that draws it. Built on first use.</summary>
 	Dictionary<(string File, long PathId), List<AssetPPtr>>? _meshMaterials;
 
@@ -74,13 +78,23 @@ public abstract class UnityGameMount : BaseGameMount
 		files.Add( "globalgamemanagers" );
 
 		var loaded = new List<AssetsFileInstance>();
-		foreach ( var name in files.Distinct() )
+		// Sorted so resource paths (and their _<pathId> collision suffixes) are stable between runs.
+		foreach ( var name in files.Distinct( StringComparer.OrdinalIgnoreCase ).Order( StringComparer.OrdinalIgnoreCase ) )
 		{
 			var path = $"{DataFolder}/{name}";
-			if ( !fs.FileExists( path ) ) continue;
-			var stream = fs.OpenRead( path );
-			_streams.Add( stream );
-			loaded.Add( am.LoadAssetsFile( stream, name, false ) );
+			Stream? stream = null;
+			try
+			{
+				if ( !fs.FileExists( path ) ) continue;
+				stream = fs.OpenRead( path );
+				loaded.Add( am.LoadAssetsFile( stream, name, false ) );
+				_streams.Add( stream );
+			}
+			catch ( Exception e )
+			{
+				stream?.Dispose();
+				Log.Warning( $"{Title}: skipped {name}: {e.Message}" );
+			}
 		}
 
 		if ( loaded.Count == 0 )
@@ -96,20 +110,27 @@ public abstract class UnityGameMount : BaseGameMount
 		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		foreach ( var inst in loaded )
 		{
-			foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.Mesh ) )
+			try
 			{
-				var name = AssetHelper.GetAssetNameFast( inst.file, am.ClassDatabase, info );
-				var path = UniquePath( used, $"models/{Clean( name )}", ".vmdl", info.PathId );
-				context.Add( ResourceType.Model, path, new UnityMeshLoader( inst.name, info.PathId ) );
-				meshes++;
-			}
+				foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.Mesh ) )
+				{
+					var name = AssetHelper.GetAssetNameFast( inst.file, am.ClassDatabase, info );
+					var path = UniquePath( used, $"models/{Clean( name )}", ".vmdl", info.PathId );
+					context.Add( ResourceType.Model, path, new UnityMeshLoader( inst.name, info.PathId ) );
+					meshes++;
+				}
 
-			foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.Texture2D ) )
+				foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.Texture2D ) )
+				{
+					var name = AssetHelper.GetAssetNameFast( inst.file, am.ClassDatabase, info );
+					var path = UniquePath( used, $"textures/{Clean( name )}", ".vtex", info.PathId );
+					context.Add( ResourceType.Texture, path, new UnityTextureLoader( inst.name, info.PathId ) );
+					textures++;
+				}
+			}
+			catch ( Exception e )
 			{
-				var name = AssetHelper.GetAssetNameFast( inst.file, am.ClassDatabase, info );
-				var path = UniquePath( used, $"textures/{Clean( name )}", ".vtex", info.PathId );
-				context.Add( ResourceType.Texture, path, new UnityTextureLoader( inst.name, info.PathId ) );
-				textures++;
+				Log.Warning( $"{Title}: indexing {inst.name} stopped early: {e.Message}" );
 			}
 		}
 
@@ -129,7 +150,42 @@ public abstract class UnityGameMount : BaseGameMount
 			foreach ( var s in _resourceStreams.Values ) s.Dispose();
 			_resourceStreams.Clear();
 			_meshMaterials = null;
+			TextureCache.Clear();
 		}
+		MaterialCache.Clear();
+	}
+
+	/// <summary>Decode a Texture2D once per mount and share it between materials and direct spawns. Caller holds Gate.</summary>
+	internal Texture? GetTexture( AssetsFileInstance inst, long pathId, bool normalMap = false )
+	{
+		var key = (inst.name.ToLowerInvariant(), pathId);
+		if ( TextureCache.TryGetValue( key, out var cached ) ) return cached;
+		Texture? texture = null;
+		try
+		{
+			var field = Assets.GetBaseField( inst, pathId );
+			texture = UnityTextures.Create( this, field, $"{Ident}/{inst.name}/{pathId}", normalMap );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( $"{Title}: texture {inst.name}:{pathId} skipped: {e.Message}" );
+		}
+		TextureCache[key] = texture;
+		return texture;
+	}
+
+	/// <summary>
+	/// Resolve a PPtr (fileId, pathId) read in <paramref name="from"/> to a loaded file. Only files this mount opened
+	/// are considered, so nothing outside the mount's read-only file system is ever touched. Caller holds Gate.
+	/// </summary>
+	internal AssetsFileInstance? Resolve( AssetsFileInstance from, int fileId )
+	{
+		if ( fileId == 0 ) return from;
+		var externals = from.file.Metadata.Externals;
+		if ( fileId < 1 || fileId > externals.Count ) return null;
+		var dep = externals[fileId - 1].PathName;
+		var name = dep.Contains( '/' ) ? dep[(dep.LastIndexOf( '/' ) + 1)..] : dep;
+		return Assets.Files.FirstOrDefault( f => string.Equals( f.name, name, StringComparison.OrdinalIgnoreCase ) );
 	}
 
 	internal AssetsFileInstance File( string name ) =>
@@ -187,23 +243,15 @@ public abstract class UnityGameMount : BaseGameMount
 			{
 				var f = am.GetBaseField( inst, info );
 				if ( !renderers.TryGetValue( f["m_GameObject.m_PathID"].AsLong, out var mats ) ) continue;
-				var meshPtr = f["m_Mesh"];
-				var ext = am.GetExtAsset( inst, meshPtr, onlyGetInfo: true );
-				if ( ext.file is null || ext.info is null ) continue;
-				var key = (ext.file.name.ToLowerInvariant(), ext.info.PathId);
-				// Resolve material pointers to be relative to the mesh's own file
-				result.TryAdd( key, mats.Select( p => Rebase( am, inst, p ) ).ToList() );
+				var meshPtr = AssetPPtr.FromField( f["m_Mesh"] );
+				var meshFile = Resolve( inst, meshPtr.FileId );
+				if ( meshFile is null || meshPtr.PathId == 0 ) continue;
+				var key = (meshFile.name.ToLowerInvariant(), meshPtr.PathId);
+				// Store material pointers by target file name so they resolve from anywhere.
+				result.TryAdd( key, mats.Select( p => new AssetPPtr( Resolve( inst, p.FileId )?.name ?? "", 0, p.PathId ) ).ToList() );
 			}
 		}
 		return result;
-	}
-
-	/// <summary>A PPtr read in one file, rewritten to carry the target file's name (FilePath) so it resolves from anywhere.</summary>
-	static AssetPPtr Rebase( AssetsManager am, AssetsFileInstance from, AssetPPtr p )
-	{
-		if ( p.FileId == 0 ) return new AssetPPtr( from.name, 0, p.PathId );
-		var dep = from.GetDependency( am, p.FileId - 1 );
-		return new AssetPPtr( dep?.name ?? "", 0, p.PathId );
 	}
 
 	static Stream? OpenClassPackage()

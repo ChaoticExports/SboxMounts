@@ -22,7 +22,11 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 		_pathId = pathId;
 	}
 
-	/// <summary>Unity (x right, y up, z forward) -> s&box (x forward, y left, z up). This mirrors, so triangle winding flips too.</summary>
+	/// <summary>
+	/// Unity (x right, y up, z forward) -> s&box (x forward, y left, z up). A relabelling that keeps the physical shape
+	/// (Unity right = s&box -Y = right). Winding still needs swapping: Unity front faces are clockwise on screen, s&box's are
+	/// counter-clockwise (measured in the tw3 mount). Don't "fix" the swap away.
+	/// </summary>
 	public static Vector3 ConvertDirection( float x, float y, float z ) => new( z, -x, y );
 
 	protected override async Task<object> LoadAsync()
@@ -44,7 +48,19 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 		for ( var s = 0; s < data.SubMeshes.Count; s++ )
 		{
 			var sub = data.SubMeshes[s];
-			var material = s < materialPtrs.Count ? await UnityMaterials.LoadAsync( Host, materialPtrs[s] ) : null;
+			Material? material = null;
+			try
+			{
+				material = sub.Index < materialPtrs.Count ? await UnityMaterials.LoadAsync( Host, materialPtrs[sub.Index] ) : null;
+			}
+			catch ( Exception e )
+			{
+				Host.Warning( $"{Path}: material for submesh {sub.Index} skipped: {e.Message}" );
+			}
+
+			// Material.Load / new Mesh / buffer creation: main thread.
+			if ( !ThreadSafe.IsMainThread )
+				await GameTask.MainThread();
 			material ??= Material.Load( "materials/default.vmat" );
 
 			// Re-index the submesh's vertex range so each engine mesh only carries the vertices it uses.
@@ -71,7 +87,7 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 				indices[i] = dst;
 			}
 
-			// Flip winding (the axis conversion mirrors).
+			// Swap winding: Unity front faces are clockwise, s&box's counter-clockwise (see ConvertDirection).
 			for ( var t = 0; t + 2 < indices.Length; t += 3 )
 				(indices[t + 1], indices[t + 2]) = (indices[t + 2], indices[t + 1]);
 
@@ -90,8 +106,19 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 		}
 
 		// Physics so the prop can be spawned and picked up in Sandbox: a convex hull of the render vertices.
+		// Skipped for flat meshes (planes, decals) where a hull degenerates.
+		if ( !ThreadSafe.IsMainThread )
+			await GameTask.MainThread();
 		if ( collisionVerts.Count >= 4 )
-			builder.AddCollisionHull( collisionVerts );
+		{
+			var bounds = BBox.FromPoints( collisionVerts );
+			var size = bounds.Size;
+			if ( Math.Min( size.x, Math.Min( size.y, size.z ) ) > 0.5f )
+			{
+				try { builder.AddCollisionHull( collisionVerts ); }
+				catch ( Exception e ) { Host.Warning( $"{Path}: collision hull skipped: {e.Message}" ); }
+			}
+		}
 
 		builder.WithMass( 20 );
 		return builder.Create();
@@ -110,7 +137,8 @@ public sealed class UnityMeshData
 	public Color32[]? Colors;
 	public List<SubMesh> SubMeshes = new();
 
-	public record SubMesh( int[] Indices );
+	/// <summary>Index = the submesh's position in Unity's list, which is also its material slot.</summary>
+	public record SubMesh( int Index, int[] Indices );
 
 	public Vertex Vertex( int i )
 	{
@@ -138,7 +166,9 @@ public sealed class UnityMeshData
 			throw new NotSupportedException( $"{name}: compressed meshes (m_MeshCompression={compression.AsInt}) aren't supported yet" );
 
 		var vd = mesh["m_VertexData"];
-		var vertexCount = (int)vd["m_VertexCount"].AsUInt;
+		var rawVertexCount = vd["m_VertexCount"].AsUInt;
+		if ( rawVertexCount > 16_000_000 ) throw new InvalidDataException( $"{name}: implausible vertex count {rawVertexCount}" );
+		var vertexCount = (int)rawVertexCount;
 
 		// Vertex bytes are inline (m_DataSize) or streamed into the .resS side file (m_StreamData).
 		byte[] vbytes = vd["m_DataSize"].AsByteArray;
@@ -158,19 +188,24 @@ public sealed class UnityMeshData
 		var starts = new int[streamCount];
 		foreach ( var c in channels.Where( c => c.Dim > 0 ) )
 			strides[c.Stream] += c.Dim * FormatSize( c.Format );
-		var offset = 0;
+		long offset = 0;
 		for ( var s = 0; s < streamCount; s++ )
 		{
-			starts[s] = offset;
-			offset += vertexCount * strides[s];
-			offset = (offset + 15) & ~15;
+			if ( offset > vbytes.Length ) throw new InvalidDataException( $"{name}: vertex stream {s} starts past the data" );
+			starts[s] = (int)offset;
+			offset += (long)vertexCount * strides[s];
+			offset = (offset + 15) & ~15L;
 		}
+		// The last stream isn't padded, so compare without the final alignment.
+		if ( streamCount > 0 && (long)starts[streamCount - 1] + (long)vertexCount * strides[streamCount - 1] > vbytes.Length )
+			throw new InvalidDataException( $"{name}: vertex data is {vbytes.Length} bytes, layout needs more" );
 
-		float[]? Read( int channel )
+		float[]? Read( int channel, int minDim )
 		{
 			if ( channel >= channels.Count ) return null;
 			var c = channels[channel];
 			if ( c.Dim == 0 ) return null;
+			if ( c.Dim < minDim ) throw new InvalidDataException( $"{name}: channel {channel} has {c.Dim} components, need {minDim}" );
 			var size = FormatSize( c.Format );
 			var result = new float[vertexCount * c.Dim];
 			for ( var v = 0; v < vertexCount; v++ )
@@ -188,13 +223,13 @@ public sealed class UnityMeshData
 
 		var data = new UnityMeshData { VertexCount = vertexCount };
 
-		var pos = Read( ChPosition ) ?? throw new InvalidDataException( $"{name}: no positions" );
+		var pos = Read( ChPosition, 3 ) ?? throw new InvalidDataException( $"{name}: no positions" );
 		var pDim = channels[ChPosition].Dim;
 		data.Positions = new Vector3[vertexCount];
 		for ( var i = 0; i < vertexCount; i++ )
 			data.Positions[i] = ConvertPosition( pos[i * pDim], pos[i * pDim + 1], pos[i * pDim + 2] );
 
-		if ( Read( ChNormal ) is { } nrm )
+		if ( Read( ChNormal, 3 ) is { } nrm )
 		{
 			var d = channels[ChNormal].Dim;
 			data.Normals = new Vector3[vertexCount];
@@ -202,23 +237,23 @@ public sealed class UnityMeshData
 				data.Normals[i] = UnityMeshLoader.ConvertDirection( nrm[i * d], nrm[i * d + 1], nrm[i * d + 2] ).Normal;
 		}
 
-		if ( Read( ChTangent ) is { } tan )
+		if ( Read( ChTangent, 3 ) is { } tan )
 		{
 			var d = channels[ChTangent].Dim;
 			data.Tangents = new Vector4[vertexCount];
 			for ( var i = 0; i < vertexCount; i++ )
 			{
 				var t = UnityMeshLoader.ConvertDirection( tan[i * d], tan[i * d + 1], tan[i * d + 2] ).Normal;
-				// Handedness: the axis mirror and the V flip below each flip the bitangent, so the sign stays. Verify visually.
-				var w = d > 3 ? tan[i * d + 3] : 1f;
+				// Bitangent sign: the winding swap flips handedness once (no V flip), so negate. Verify visually on a normal-mapped prop.
+				var w = -(d > 3 ? tan[i * d + 3] : 1f);
 				data.Tangents[i] = new Vector4( t, w );
 			}
 		}
 
-		data.Uv0 = ReadUv( Read( ChUv0 ), ChUv0 );
-		data.Uv1 = ReadUv( Read( ChUv1 ), ChUv1 );
+		data.Uv0 = ReadUv( Read( ChUv0, 2 ), ChUv0 );
+		data.Uv1 = ReadUv( Read( ChUv1, 2 ), ChUv1 );
 
-		if ( Read( ChColor ) is { } col )
+		if ( Read( ChColor, 3 ) is { } col )
 		{
 			var d = channels[ChColor].Dim;
 			data.Colors = new Color32[vertexCount];
@@ -231,9 +266,9 @@ public sealed class UnityMeshData
 			if ( uv is null ) return null;
 			var d = channels[channel].Dim;
 			var result = new Vector2[vertexCount];
-			// Unity's UV origin is bottom-left; s&box samples top-left.
+			// No V flip: texture bytes are uploaded unflipped, and Unity and s&box both sample v=0 at the first row in memory.
 			for ( var i = 0; i < vertexCount; i++ )
-				result[i] = new Vector2( uv[i * d], 1f - uv[i * d + 1] );
+				result[i] = new Vector2( uv[i * d], uv[i * d + 1] );
 			return result;
 		}
 
@@ -241,22 +276,31 @@ public sealed class UnityMeshData
 		var indexBytes = mesh["m_IndexBuffer.Array"].AsByteArray ?? [];
 		var use32 = mesh["m_IndexFormat"].AsInt == 1;
 		var indexSize = use32 ? 4 : 2;
+		var subIndex = -1;
 		foreach ( var sm in mesh["m_SubMeshes.Array"].Children )
 		{
-			var firstByte = (int)sm["firstByte"].AsUInt;
-			var count = (int)sm["indexCount"].AsUInt;
+			subIndex++;
+			var firstByte = (long)sm["firstByte"].AsUInt;
+			var rawCount = (long)sm["indexCount"].AsUInt;
 			var topology = sm["topology"].AsInt;
-			var baseVertex = (int)sm["baseVertex"].AsUInt;
-			if ( topology != 0 ) continue; // triangles only
-			if ( firstByte + count * indexSize > indexBytes.Length ) throw new InvalidDataException( $"{name}: index buffer too short" );
+			var baseVertex = (long)sm["baseVertex"].AsUInt;
+			if ( topology != 0 )
+			{
+				// 1 = triangle strip (rare), 2 = quads, 3 = lines, 5 = points. Not drawn yet.
+				host.Warning( $"{name}: submesh {subIndex} topology {topology} skipped" );
+				continue;
+			}
+			if ( firstByte + rawCount * indexSize > indexBytes.Length ) throw new InvalidDataException( $"{name}: index buffer too short" );
+			var count = (int)rawCount;
 
 			var idx = new int[count];
 			for ( var i = 0; i < count; i++ )
 			{
 				var p = firstByte + i * indexSize;
-				idx[i] = (use32 ? (int)BitConverter.ToUInt32( indexBytes, p ) : BitConverter.ToUInt16( indexBytes, p )) + baseVertex;
+				var value = (use32 ? (long)BitConverter.ToUInt32( indexBytes, (int)p ) : BitConverter.ToUInt16( indexBytes, (int)p )) + baseVertex;
+				idx[i] = value < int.MaxValue ? (int)value : int.MaxValue; // out of range is rejected in the loader
 			}
-			data.SubMeshes.Add( new SubMesh( idx ) );
+			data.SubMeshes.Add( new SubMesh( subIndex, idx ) );
 		}
 
 		return data;
