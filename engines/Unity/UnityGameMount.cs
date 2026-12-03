@@ -163,9 +163,39 @@ public abstract class UnityGameMount : BaseGameMount
 			}
 		}
 
+		// Each scene in the build (level0, level1, ...) becomes a map, rebuilt from its GameObjects on load.
+		var sceneNames = BuildSceneNames( am, loaded );
+		var levels = 0;
+		foreach ( var inst in loaded.Where( f => f.name.StartsWith( "level", StringComparison.OrdinalIgnoreCase ) ) )
+		{
+			if ( !int.TryParse( inst.name.AsSpan( 5 ), out var index ) ) continue;
+			var sceneName = index < sceneNames.Count ? sceneNames[index] : inst.name;
+			context.Add( ResourceType.Scene, $"scenes/{Clean( sceneName )}.scene", new UnityLevelLoader( inst.name, $"{Title}: {sceneName}" ) );
+			levels++;
+		}
+
 		IsMounted = true;
-		Log.Info( $"{Title}: {loaded.Count} files, {meshes} meshes ({hidden} hidden from the spawn menu), {textures} textures indexed in {started.ElapsedMilliseconds} ms" );
+		Log.Info( $"{Title}: {loaded.Count} files, {meshes} meshes ({hidden} hidden from the spawn menu), {textures} textures, {levels} levels indexed in {started.ElapsedMilliseconds} ms" );
 		return Task.CompletedTask;
+	}
+
+	/// <summary>Scene names from BuildSettings (globalgamemanagers), in build order; "Assets/Scenes/Lobby.unity" -> "Lobby".</summary>
+	List<string> BuildSceneNames( AssetsManager am, List<AssetsFileInstance> loaded )
+	{
+		var names = new List<string>();
+		try
+		{
+			var ggm = loaded.FirstOrDefault( f => f.name.Equals( "globalgamemanagers", StringComparison.OrdinalIgnoreCase ) );
+			var info = ggm?.file.GetAssetsOfType( AssetClassID.BuildSettings ).FirstOrDefault();
+			if ( ggm is null || info is null ) return names;
+			foreach ( var scene in am.GetBaseField( ggm, info )["scenes.Array"].Children )
+				names.Add( System.IO.Path.GetFileNameWithoutExtension( scene.AsString ) );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( $"{Title}: couldn't read scene names: {e.Message}" );
+		}
+		return names;
 	}
 
 	protected override void Shutdown()

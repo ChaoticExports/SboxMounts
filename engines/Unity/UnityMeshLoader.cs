@@ -18,6 +18,9 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 	readonly string? _collisionFile;
 	readonly long _collisionPathId;
 	readonly bool _staticCollision;
+	readonly List<AssetPPtr>? _materials;
+	readonly int _firstSubMesh;
+	readonly int _subMeshCount;
 
 	/// <param name="collisionFile">File of the game's own collision mesh for this one (e.g. *_Convex), or null.</param>
 	/// <param name="staticCollision">Collide with the exact render triangles (buildings) rather than a convex hull.</param>
@@ -28,6 +31,20 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 		_collisionFile = collisionFile;
 		_collisionPathId = collisionPathId;
 		_staticCollision = staticCollision;
+		_subMeshCount = -1;
+	}
+
+	/// <summary>
+	/// A mesh as one level renderer draws it: that renderer's materials, and for static-batched renderers only its
+	/// slice of the combined mesh (submeshes firstSubMesh..firstSubMesh+subMeshCount, material slot = index - first).
+	/// Always static mesh collision.
+	/// </summary>
+	public UnityMeshLoader( string file, long pathId, List<AssetPPtr> materials, int firstSubMesh = 0, int subMeshCount = -1 )
+		: this( file, pathId, staticCollision: true )
+	{
+		_materials = materials;
+		_firstSubMesh = firstSubMesh;
+		_subMeshCount = subMeshCount;
 	}
 
 	/// <summary>
@@ -47,7 +64,14 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 			var inst = Host.File( _file );
 			var field = Host.Assets.GetBaseField( inst, _pathId );
 			data = UnityMeshData.Read( Host, field );
-			materialPtrs = Host.MaterialsFor( inst, _pathId );
+			materialPtrs = _materials ?? Host.MaterialsFor( inst, _pathId );
+			if ( _subMeshCount >= 0 )
+			{
+				data.SubMeshes = data.SubMeshes
+					.Where( sm => sm.Index >= _firstSubMesh && sm.Index < _firstSubMesh + _subMeshCount )
+					.Select( sm => sm with { Index = sm.Index - _firstSubMesh } )
+					.ToList();
+			}
 
 			if ( _collisionFile is not null && _collisionPathId != 0 )
 			{
