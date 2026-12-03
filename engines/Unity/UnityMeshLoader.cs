@@ -6,7 +6,7 @@ using Sandbox.Mounting;
 namespace SboxMounts.Unity;
 
 /// <summary>
-/// Unity Mesh -> s&box Model. Static meshes only for now (skinning is the next step).
+/// Unity Mesh -> s&box Model. Static (bind pose) meshes only for now; skinning comes with assembled characters.
 /// Unity is Y-up, left-handed, metres; s&box is Z-up, right-handed, inches.
 /// </summary>
 public class UnityMeshLoader : ResourceLoader<UnityGameMount>
@@ -15,11 +15,19 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 
 	readonly string _file;
 	readonly long _pathId;
+	readonly string? _collisionFile;
+	readonly long _collisionPathId;
+	readonly bool _staticCollision;
 
-	public UnityMeshLoader( string file, long pathId )
+	/// <param name="collisionFile">File of the game's own collision mesh for this one (e.g. *_Convex), or null.</param>
+	/// <param name="staticCollision">Collide with the exact render triangles (buildings) rather than a convex hull.</param>
+	public UnityMeshLoader( string file, long pathId, string? collisionFile = null, long collisionPathId = 0, bool staticCollision = false )
 	{
 		_file = file;
 		_pathId = pathId;
+		_collisionFile = collisionFile;
+		_collisionPathId = collisionPathId;
+		_staticCollision = staticCollision;
 	}
 
 	/// <summary>
@@ -32,6 +40,7 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 	protected override async Task<object> LoadAsync()
 	{
 		UnityMeshData data;
+		UnityMeshData? collisionData = null;
 		List<AssetPPtr> materialPtrs;
 		lock ( Host.Gate )
 		{
@@ -39,6 +48,12 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 			var field = Host.Assets.GetBaseField( inst, _pathId );
 			data = UnityMeshData.Read( Host, field );
 			materialPtrs = Host.MaterialsFor( inst, _pathId );
+
+			if ( _collisionFile is not null && _collisionPathId != 0 )
+			{
+				try { collisionData = UnityMeshData.Read( Host, Host.Assets.GetBaseField( Host.File( _collisionFile ), _collisionPathId ) ); }
+				catch ( Exception e ) { Host.Warning( $"{Path}: collision mesh skipped: {e.Message}" ); }
+			}
 		}
 
 		var builder = Model.Builder.WithName( Path );
@@ -105,22 +120,44 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 			collisionIdx.AddRange( indices.Select( i => i + baseIndex ) );
 		}
 
-		// Physics so the prop can be spawned and picked up in Sandbox: a convex hull of the render vertices.
-		// Skipped for flat meshes (planes, decals) where a hull degenerates.
+		// Physics so the prop can be spawned and picked up in Sandbox.
+		// AddCollision* only records shapes; the native hull is cooked inside builder.Create(), so a degenerate
+		// (flat) hull can't be caught here. Guard with the thinnest dimension and use a thin box instead.
 		if ( !ThreadSafe.IsMainThread )
 			await GameTask.MainThread();
-		if ( collisionVerts.Count >= 4 )
+		const float MinHullThickness = 0.05f; // inches
+		var staticMesh = false;
+
+		void HullOrBox( List<Vector3> points )
 		{
-			var bounds = BBox.FromPoints( collisionVerts );
+			var bounds = BBox.FromPoints( points );
 			var size = bounds.Size;
-			if ( Math.Min( size.x, Math.Min( size.y, size.z ) ) > 0.5f )
-			{
-				try { builder.AddCollisionHull( collisionVerts ); }
-				catch ( Exception e ) { Host.Warning( $"{Path}: collision hull skipped: {e.Message}" ); }
-			}
+			if ( Math.Min( size.x, Math.Min( size.y, size.z ) ) > MinHullThickness )
+				builder.AddCollisionHull( points );
+			else
+				builder.AddCollisionBox( Vector3.Max( size * 0.5f, new Vector3( MinHullThickness ) ), bounds.Center );
 		}
 
-		builder.WithMass( 20 );
+		if ( collisionData is not null && collisionData.Positions.Length >= 4 )
+		{
+			// The game's own collision mesh (Synty ships *_Convex hulls for weapons and many props).
+			HullOrBox( collisionData.Positions.ToList() );
+		}
+		else if ( _staticCollision && collisionIdx.Count >= 3 )
+		{
+			// Buildings and terrain pieces: exact triangles so doors and interiors are walkable.
+			// Mesh collision can't be simulated, so these are static (no mass).
+			builder.AddCollisionMesh( collisionVerts, collisionIdx );
+			staticMesh = true;
+		}
+		else if ( collisionVerts.Count >= 4 )
+		{
+			// Everything else: convex hull of the render vertices, or a thin box for flat meshes.
+			HullOrBox( collisionVerts );
+		}
+
+		if ( !staticMesh )
+			builder.WithMass( 20 );
 		return builder.Create();
 	}
 }
@@ -284,9 +321,9 @@ public sealed class UnityMeshData
 			var rawCount = (long)sm["indexCount"].AsUInt;
 			var topology = sm["topology"].AsInt;
 			var baseVertex = (long)sm["baseVertex"].AsUInt;
-			if ( topology != 0 )
+			if ( topology is not (0 or 2) )
 			{
-				// 1 = triangle strip (rare), 2 = quads, 3 = lines, 5 = points. Not drawn yet.
+				// 1 = triangle strip (rare), 3 = lines, 4 = line strip, 5 = points. Not drawn.
 				host.Warning( $"{name}: submesh {subIndex} topology {topology} skipped" );
 				continue;
 			}
@@ -299,6 +336,23 @@ public sealed class UnityMeshData
 				var p = firstByte + i * indexSize;
 				var value = (use32 ? (long)BitConverter.ToUInt32( indexBytes, (int)p ) : BitConverter.ToUInt16( indexBytes, (int)p )) + baseVertex;
 				idx[i] = value < int.MaxValue ? (int)value : int.MaxValue; // out of range is rejected in the loader
+			}
+			if ( topology == 2 )
+			{
+				// Quads (a, b, c, d) -> triangles (a, b, c) and (a, c, d), same winding as Unity's triangles.
+				// Sidekick character parts use quads for their main surface.
+				if ( count % 4 != 0 )
+				{
+					host.Warning( $"{name}: quad submesh {subIndex} has {count} indices (not a multiple of 4), skipped" );
+					continue;
+				}
+				var tris = new int[count / 4 * 6];
+				for ( int q = 0, t = 0; q < count; q += 4, t += 6 )
+				{
+					tris[t] = idx[q]; tris[t + 1] = idx[q + 1]; tris[t + 2] = idx[q + 2];
+					tris[t + 3] = idx[q]; tris[t + 4] = idx[q + 2]; tris[t + 5] = idx[q + 3];
+				}
+				idx = tris;
 			}
 			data.SubMeshes.Add( new SubMesh( subIndex, idx ) );
 		}

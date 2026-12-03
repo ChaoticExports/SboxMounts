@@ -40,8 +40,8 @@ public abstract class UnityGameMount : BaseGameMount
 	internal readonly Dictionary<(string File, long PathId), Texture?> TextureCache = new();
 	internal readonly Dictionary<(string File, long PathId), Material> MaterialCache = new();
 
-	/// <summary>Mesh path id (per file) to the materials of the first MeshRenderer that draws it. Built on first use.</summary>
-	Dictionary<(string File, long PathId), List<AssetPPtr>>? _meshMaterials;
+	/// <summary>Mesh (file, path id) to the material lists of every renderer that draws it. Built on first use.</summary>
+	Dictionary<(string File, long PathId), List<List<AssetPPtr>>>? _meshMaterials;
 
 	protected override void Initialize( InitializeContext context )
 	{
@@ -106,20 +106,48 @@ public abstract class UnityGameMount : BaseGameMount
 		am.LoadClassDatabaseFromPackage( loaded[0].file.Metadata.UnityVersion );
 		_am = am;
 
-		int meshes = 0, textures = 0;
-		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		// Pass 1: mesh names, so render meshes can find the game's own collision meshes (e.g. SM_Wep_Pistol_01_Convex).
+		var meshInfos = new List<(AssetsFileInstance Inst, long PathId, string Name)>();
 		foreach ( var inst in loaded )
 		{
 			try
 			{
 				foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.Mesh ) )
-				{
-					var name = AssetHelper.GetAssetNameFast( inst.file, am.ClassDatabase, info );
-					var path = UniquePath( used, $"models/{Clean( name )}", ".vmdl", info.PathId );
-					context.Add( ResourceType.Model, path, new UnityMeshLoader( inst.name, info.PathId ) );
-					meshes++;
-				}
+					meshInfos.Add( (inst, info.PathId, AssetHelper.GetAssetNameFast( inst.file, am.ClassDatabase, info ) ?? "") );
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( $"{Title}: indexing meshes in {inst.name} stopped early: {e.Message}" );
+			}
+		}
 
+		var collisionMeshes = new Dictionary<string, (string File, long PathId)>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var m in meshInfos )
+			if ( UnityCategories.CollisionBaseName( m.Name ) is { } baseName )
+				collisionMeshes.TryAdd( baseName, (m.Inst.name, m.PathId) );
+
+		int meshes = 0, hidden = 0, textures = 0;
+		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var m in meshInfos )
+		{
+			var category = UnityCategories.ForMesh( m.Name );
+			var path = UniquePath( used, $"models/{category.Folder}/{Clean( m.Name )}", ".vmdl", m.PathId );
+			collisionMeshes.TryGetValue( m.Name, out var collision );
+			var loader = new UnityMeshLoader( m.Inst.name, m.PathId, collision.File, collision.PathId, category.StaticCollision );
+			if ( category.Hidden )
+			{
+				// Still loadable by path (and shown in the asset browser), just not listed in the spawn menu.
+				loader.Flags |= ResourceFlags.DeveloperOnly;
+				hidden++;
+			}
+			context.Add( ResourceType.Model, path, loader );
+			meshes++;
+		}
+
+		foreach ( var inst in loaded )
+		{
+			try
+			{
 				foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.Texture2D ) )
 				{
 					var name = AssetHelper.GetAssetNameFast( inst.file, am.ClassDatabase, info );
@@ -130,12 +158,12 @@ public abstract class UnityGameMount : BaseGameMount
 			}
 			catch ( Exception e )
 			{
-				Log.Warning( $"{Title}: indexing {inst.name} stopped early: {e.Message}" );
+				Log.Warning( $"{Title}: indexing textures in {inst.name} stopped early: {e.Message}" );
 			}
 		}
 
 		IsMounted = true;
-		Log.Info( $"{Title}: {loaded.Count} files, {meshes} meshes, {textures} textures indexed in {started.ElapsedMilliseconds} ms" );
+		Log.Info( $"{Title}: {loaded.Count} files, {meshes} meshes ({hidden} hidden from the spawn menu), {textures} textures indexed in {started.ElapsedMilliseconds} ms" );
 		return Task.CompletedTask;
 	}
 
@@ -215,43 +243,93 @@ public abstract class UnityGameMount : BaseGameMount
 		return buffer;
 	}
 
-	/// <summary>Materials of the first MeshRenderer whose MeshFilter uses this mesh. Caller holds <see cref="Gate"/>.</summary>
+	/// <summary>
+	/// Materials for a mesh: from every MeshRenderer (via its MeshFilter) and SkinnedMeshRenderer that draws it,
+	/// MeshRenderers first, preferring the first renderer whose first material has any texture (runtime-replaced
+	/// placeholders such as an untextured URP "Lit" come last). Caller holds <see cref="Gate"/>.
+	/// </summary>
 	internal List<AssetPPtr> MaterialsFor( AssetsFileInstance meshFile, long meshPathId )
 	{
 		_meshMaterials ??= BuildMeshMaterialIndex();
-		return _meshMaterials.TryGetValue( (meshFile.name.ToLowerInvariant(), meshPathId), out var list ) ? list : new List<AssetPPtr>();
+		if ( !_meshMaterials.TryGetValue( (meshFile.name.ToLowerInvariant(), meshPathId), out var candidates ) || candidates.Count == 0 )
+			return new List<AssetPPtr>();
+		foreach ( var mats in candidates )
+			if ( mats.Count > 0 && HasTextures( mats[0] ) ) return mats;
+		return candidates[0];
 	}
 
-	Dictionary<(string, long), List<AssetPPtr>> BuildMeshMaterialIndex()
+	bool HasTextures( AssetPPtr material )
 	{
-		var result = new Dictionary<(string, long), List<AssetPPtr>>();
+		try
+		{
+			var inst = Assets.Files.FirstOrDefault( f => string.Equals( f.name, material.FilePath, StringComparison.OrdinalIgnoreCase ) );
+			if ( inst is null || material.PathId == 0 ) return false;
+			var mat = Assets.GetBaseField( inst, material.PathId );
+			return mat["m_SavedProperties"]["m_TexEnvs.Array"].Children.Any( p => p["second"]["m_Texture"]["m_PathID"].AsLong != 0 );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( $"{Title}: material {material.FilePath}:{material.PathId} unreadable: {e.Message}" );
+			return false;
+		}
+	}
+
+	Dictionary<(string, long), List<List<AssetPPtr>>> BuildMeshMaterialIndex()
+	{
+		var meshRenderers = new Dictionary<(string, long), List<List<AssetPPtr>>>();
+		var skinned = new Dictionary<(string, long), List<List<AssetPPtr>>>();
 		var am = Assets;
+
+		void Add( Dictionary<(string, long), List<List<AssetPPtr>>> into, AssetsFileInstance inst, AssetPPtr meshPtr, List<AssetPPtr> mats )
+		{
+			var meshFile = Resolve( inst, meshPtr.FileId );
+			if ( meshFile is null || meshPtr.PathId == 0 ) return;
+			var key = (meshFile.name.ToLowerInvariant(), meshPtr.PathId);
+			if ( !into.TryGetValue( key, out var list ) ) into[key] = list = new();
+			// Store material pointers by target file name so they resolve from anywhere.
+			list.Add( mats.Select( p => new AssetPPtr( Resolve( inst, p.FileId )?.name ?? "", 0, p.PathId ) ).ToList() );
+		}
+
+		static List<AssetPPtr> Materials( AssetTypeValueField renderer ) =>
+			renderer["m_Materials.Array"].Children.Select( AssetPPtr.FromField ).ToList();
+
 		foreach ( var inst in am.Files.ToArray() )
 		{
-			// GameObject path id -> renderer materials, from this file
-			var renderers = new Dictionary<long, List<AssetPPtr>>();
-			foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.MeshRenderer ) )
+			try
 			{
-				var r = am.GetBaseField( inst, info );
-				var mats = new List<AssetPPtr>();
-				foreach ( var m in r["m_Materials.Array"].Children )
-					mats.Add( AssetPPtr.FromField( m ) );
-				renderers[r["m_GameObject.m_PathID"].AsLong] = mats;
-			}
+				// GameObject path id -> MeshRenderer materials, from this file
+				var renderers = new Dictionary<long, List<AssetPPtr>>();
+				foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.MeshRenderer ) )
+				{
+					var r = am.GetBaseField( inst, info );
+					renderers[r["m_GameObject.m_PathID"].AsLong] = Materials( r );
+				}
 
-			foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.MeshFilter ) )
+				foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.MeshFilter ) )
+				{
+					var f = am.GetBaseField( inst, info );
+					if ( renderers.TryGetValue( f["m_GameObject.m_PathID"].AsLong, out var mats ) )
+						Add( meshRenderers, inst, AssetPPtr.FromField( f["m_Mesh"] ), mats );
+				}
+
+				foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.SkinnedMeshRenderer ) )
+				{
+					var r = am.GetBaseField( inst, info );
+					Add( skinned, inst, AssetPPtr.FromField( r["m_Mesh"] ), Materials( r ) );
+				}
+			}
+			catch ( Exception e )
 			{
-				var f = am.GetBaseField( inst, info );
-				if ( !renderers.TryGetValue( f["m_GameObject.m_PathID"].AsLong, out var mats ) ) continue;
-				var meshPtr = AssetPPtr.FromField( f["m_Mesh"] );
-				var meshFile = Resolve( inst, meshPtr.FileId );
-				if ( meshFile is null || meshPtr.PathId == 0 ) continue;
-				var key = (meshFile.name.ToLowerInvariant(), meshPtr.PathId);
-				// Store material pointers by target file name so they resolve from anywhere.
-				result.TryAdd( key, mats.Select( p => new AssetPPtr( Resolve( inst, p.FileId )?.name ?? "", 0, p.PathId ) ).ToList() );
+				Log.Warning( $"{Title}: renderer index for {inst.name} stopped early: {e.Message}" );
 			}
 		}
-		return result;
+
+		foreach ( var (key, list) in skinned )
+		{
+			if ( !meshRenderers.TryGetValue( key, out var existing ) ) meshRenderers[key] = existing = new();
+			existing.AddRange( list );
+		}
+		return meshRenderers;
 	}
 
 	static Stream? OpenClassPackage()
