@@ -6,6 +6,10 @@ using AssetsTools.NET.Extra;
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> summary
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> mesh <name> [name...]   (exact m_Name, case-insensitive)
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> find <substring>        (list mesh names containing it; * = all)
+//   dotnet run --project tools/UnityProbe -- <Game_Data dir> mipcheck <file> <pathId> <outDir>
+//       Reverses a Texture2D's mip chain the way UnityTextures.Create does (largest-first -> smallest-first), reads every
+//       mip back at smallest-first offsets and compares it to the original, then writes <outDir>/<name>.dds (standard
+//       largest-first) and, for DXT1/DXT5, PNGs of mips 0 and 4 decoded from the reversed buffer. outDir must be outside the repo.
 //
 // Never writes anything. Game data stays where it is.
 
@@ -40,6 +44,7 @@ switch ( mode )
 	case "summary": Summary(); break;
 	case "find": Find( args[2] ); break;
 	case "mesh": Meshes( args.Skip( 2 ).ToArray() ); break;
+	case "mipcheck": MipCheck( args[2], long.Parse( args[3] ), args[4] ); break;
 	default: Console.WriteLine( $"unknown mode {mode}" ); return 1;
 }
 return 0;
@@ -239,6 +244,125 @@ static string MountVerdict( int fmt, int w, int h, int mips, long len, string pr
 	var full = Chain( mips ); var top = Chain( 1 );
 	var note = fmt == 12 && prop.Contains( "Normal", StringComparison.OrdinalIgnoreCase ) ? " (normal map in DXT5 -> skipped as DXT5nm)" : "";
 	return len >= full ? $"upload {mips} mips ({full} B of {len}){note}" : len >= top ? $"upload mip 0 only (chain {full} > data {len}){note}" : $"THROW data {len} < one mip {top}";
+}
+
+void MipCheck( string fileName, long pathId, string outDir )
+{
+	var inst = files.First( f => string.Equals( f.name, fileName, StringComparison.OrdinalIgnoreCase ) );
+	var tex = am.GetBaseField( inst, pathId );
+	string name = tex["m_Name"].AsString;
+	int w = tex["m_Width"].AsInt, h = tex["m_Height"].AsInt, fmt = tex["m_TextureFormat"].AsInt, mips = Math.Max( 1, tex["m_MipCount"].AsInt );
+	var data = tex["image data"].AsByteArray ?? [];
+	var sd = tex["m_StreamData"];
+	if ( data.Length == 0 ) data = ReadSide( sd["path"].AsString, (long)sd["offset"].AsULong, (int)sd["size"].AsUInt );
+	int block = fmt switch { 10 or 26 => 8, 12 or 24 or 25 or 27 => 16, _ => throw new NotSupportedException( $"format {fmt}: only block formats" ) };
+	int MipSize( int m ) => ((Math.Max( 1, w >> m ) + 3) / 4) * ((Math.Max( 1, h >> m ) + 3) / 4) * block;
+	var total = Enumerable.Range( 0, mips ).Sum( MipSize );
+	Console.WriteLine( $"{name}: fmt {fmt} {w}x{h} mips {mips}, data {data.Length} B, chain {total} B" );
+
+	// Same algorithm as UnityTextures.ReverseMips.
+	var reversed = new byte[total];
+	for ( int m = 0, src = 0; m < mips; m++ ) { var size = MipSize( m ); Buffer.BlockCopy( data, src, reversed, total - (src + size), size ); src += size; }
+
+	// Read back smallest-first: smallest mip at offset 0, mip 0 last.
+	var ok = true;
+	var srcOffsets = new long[mips]; for ( int m = 1; m < mips; m++ ) srcOffsets[m] = srcOffsets[m - 1] + MipSize( m - 1 );
+	long off = 0;
+	var smallFirstOffsets = new long[mips];
+	for ( int m = mips - 1; m >= 0; m-- ) { smallFirstOffsets[m] = off; off += MipSize( m ); }
+	for ( int m = 0; m < mips; m++ )
+	{
+		var a = data.AsSpan( (int)srcOffsets[m], MipSize( m ) );
+		var b = reversed.AsSpan( (int)smallFirstOffsets[m], MipSize( m ) );
+		if ( !a.SequenceEqual( b ) ) { ok = false; Console.WriteLine( $"  mip {m}: MISMATCH" ); }
+	}
+	Console.WriteLine( $"  round trip: {(ok ? "all " + mips + " mips identical at smallest-first offsets" : "FAILED")}; mip0 sits at offset {smallFirstOffsets[0]} (= total - {MipSize( 0 )})" );
+
+	var full = Path.GetFullPath( outDir );
+	if ( full.StartsWith( Path.GetFullPath( Directory.GetCurrentDirectory() ), StringComparison.OrdinalIgnoreCase ) ) throw new InvalidOperationException( "outDir must be outside the repo" );
+	Directory.CreateDirectory( full );
+	var safe = string.Concat( name.Select( c => char.IsLetterOrDigit( c ) || c is '_' or '-' ? c : '_' ) );
+	var dds = Path.Combine( full, safe + ".dds" );
+	File.WriteAllBytes( dds, Dds( w, h, mips, fmt, data.AsSpan( 0, total ).ToArray() ) );
+	Console.WriteLine( $"  wrote {dds}" );
+	if ( fmt is 10 or 12 )
+		foreach ( var m in new[] { 0, Math.Min( 4, mips - 1 ) } )
+		{
+			int mw = Math.Max( 1, w >> m ), mh = Math.Max( 1, h >> m );
+			var rgba = DecodeDxt( reversed.AsSpan( (int)smallFirstOffsets[m], MipSize( m ) ), mw, mh, fmt == 12 );
+			var png = Path.Combine( full, $"{safe}_mip{m}_from_reversed.png" );
+			File.WriteAllBytes( png, Png( mw, mh, rgba, flipRows: true ) );
+			double sat = 0; for ( int i = 0; i < rgba.Length; i += 4 ) { var mx = Math.Max( rgba[i], Math.Max( rgba[i + 1], rgba[i + 2] ) ); var mn = Math.Min( rgba[i], Math.Min( rgba[i + 1], rgba[i + 2] ) ); sat += mx == 0 ? 0 : (mx - mn) / (double)mx; }
+			Console.WriteLine( $"  wrote {png} ({mw}x{mh}, mean saturation {sat / (rgba.Length / 4):F2}; rows flipped so it views upright)" );
+		}
+}
+
+static byte[] Dds( int w, int h, int mips, int unityFmt, byte[] chain )
+{
+	using var ms = new MemoryStream();
+	using var bw = new BinaryWriter( ms );
+	bool dx10 = unityFmt is 24 or 25;
+	bw.Write( 0x20534444 ); bw.Write( 124 ); bw.Write( 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | 0x80000 ); bw.Write( h ); bw.Write( w );
+	bw.Write( chain.Length / mips ); bw.Write( 0 ); bw.Write( mips ); for ( int i = 0; i < 11; i++ ) bw.Write( 0 );
+	bw.Write( 32 ); bw.Write( 0x4 );
+	bw.Write( dx10 ? 0x30315844 : unityFmt switch { 10 => 0x31545844, 12 => 0x35545844, 26 => 0x31495441, 27 => 0x32495441, _ => 0 } );
+	for ( int i = 0; i < 5; i++ ) bw.Write( 0 );
+	bw.Write( 0x1000 | 0x400000 | 0x8 ); bw.Write( 0 ); bw.Write( 0 ); bw.Write( 0 ); bw.Write( 0 );
+	if ( dx10 ) { bw.Write( unityFmt == 25 ? 99 /* BC7_UNORM_SRGB */ : 95 /* BC6H_UF16 */ ); bw.Write( 3 ); bw.Write( 0 ); bw.Write( 1 ); bw.Write( 0 ); }
+	bw.Write( chain );
+	return ms.ToArray();
+}
+
+static byte[] DecodeDxt( ReadOnlySpan<byte> src, int w, int h, bool dxt5 )
+{
+	var outp = new byte[w * h * 4];
+	int bs = dxt5 ? 16 : 8, bw = (w + 3) / 4, bh = (h + 3) / 4;
+	for ( int by = 0; by < bh; by++ )
+		for ( int bx = 0; bx < bw; bx++ )
+		{
+			var b = src.Slice( (by * bw + bx) * bs + (dxt5 ? 8 : 0), 8 );
+			int c0 = b[0] | b[1] << 8, c1 = b[2] | b[3] << 8; uint bits = (uint)(b[4] | b[5] << 8 | b[6] << 16 | b[7] << 24);
+			(int r, int g, int bl) Rgb( int c ) => (((c >> 11) & 31) * 255 / 31, ((c >> 5) & 63) * 255 / 63, (c & 31) * 255 / 31);
+			var p0 = Rgb( c0 ); var p1 = Rgb( c1 );
+			(int r, int g, int bl)[] pal = c0 > c1 || dxt5
+				? new[] { p0, p1, ((2 * p0.r + p1.r) / 3, (2 * p0.g + p1.g) / 3, (2 * p0.bl + p1.bl) / 3), ((p0.r + 2 * p1.r) / 3, (p0.g + 2 * p1.g) / 3, (p0.bl + 2 * p1.bl) / 3) }
+				: new[] { p0, p1, ((p0.r + p1.r) / 2, (p0.g + p1.g) / 2, (p0.bl + p1.bl) / 2), (r: 0, g: 0, bl: 0) };
+			for ( int y = 0; y < 4; y++ )
+				for ( int x = 0; x < 4; x++ )
+				{
+					int px = bx * 4 + x, py = by * 4 + y; if ( px >= w || py >= h ) continue;
+					var c = pal[(bits >> (2 * (y * 4 + x))) & 3]; var o = (py * w + px) * 4;
+					outp[o] = (byte)c.r; outp[o + 1] = (byte)c.g; outp[o + 2] = (byte)c.bl; outp[o + 3] = 255;
+				}
+		}
+	return outp;
+}
+
+static byte[] Png( int w, int h, byte[] rgba, bool flipRows )
+{
+	var raw = new byte[h * (w * 4 + 1)];
+	for ( int y = 0; y < h; y++ ) { var sy = flipRows ? h - 1 - y : y; raw[y * (w * 4 + 1)] = 0; Buffer.BlockCopy( rgba, sy * w * 4, raw, y * (w * 4 + 1) + 1, w * 4 ); }
+	using var z = new MemoryStream();
+	using ( var zs = new System.IO.Compression.ZLibStream( z, System.IO.Compression.CompressionLevel.Fastest, true ) ) zs.Write( raw );
+	using var ms = new MemoryStream();
+	void Chunk( string type, byte[] body )
+	{
+		var len = BitConverter.GetBytes( body.Length ); Array.Reverse( len ); ms.Write( len );
+		var t = System.Text.Encoding.ASCII.GetBytes( type ); ms.Write( t ); ms.Write( body );
+		var crc = BitConverter.GetBytes( Crc( t.Concat( body ).ToArray() ) ); Array.Reverse( crc ); ms.Write( crc );
+	}
+	ms.Write( new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 } );
+	var ihdr = new byte[13]; void Be( int v, int at ) { ihdr[at] = (byte)(v >> 24); ihdr[at + 1] = (byte)(v >> 16); ihdr[at + 2] = (byte)(v >> 8); ihdr[at + 3] = (byte)v; }
+	Be( w, 0 ); Be( h, 4 ); ihdr[8] = 8; ihdr[9] = 6;
+	Chunk( "IHDR", ihdr ); Chunk( "IDAT", z.ToArray() ); Chunk( "IEND", [] );
+	return ms.ToArray();
+}
+
+static uint Crc( byte[] d )
+{
+	uint c = 0xFFFFFFFF;
+	foreach ( var b in d ) { c ^= b; for ( int k = 0; k < 8; k++ ) c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1; }
+	return c ^ 0xFFFFFFFF;
 }
 
 byte[] ReadSide( string path, long offset, int size )
