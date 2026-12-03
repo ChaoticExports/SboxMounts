@@ -37,10 +37,17 @@ am.LoadClassPackage( tpk );
 // Same file set as UnityGameMount: *.assets, levelN (no extension), globalgamemanagers.
 var names = Directory.GetFiles( dataDir, "*.assets" ).Select( Path.GetFileName )
 	.Concat( Directory.GetFiles( dataDir, "level*" ).Select( Path.GetFileName ).Where( n => !n.Contains( '.' ) ) )
-	.Append( "globalgamemanagers" ).Distinct().ToList();
+	.Append( "globalgamemanagers" )
+	// Unity built-ins (Cube/Cylinder/Sphere/Quad/Plane, default materials), as the mount loads them: by file name.
+	.Append( "Resources/unity default resources" ).Append( "Resources/unity_builtin_extra" )
+	.Distinct().ToList();
 var files = new List<AssetsFileInstance>();
 foreach ( var n in names )
-	files.Add( am.LoadAssetsFile( File.OpenRead( Path.Combine( dataDir, n ) ), n, false ) );
+{
+	var full = Path.Combine( dataDir, n );
+	if ( !File.Exists( full ) ) continue;
+	files.Add( am.LoadAssetsFile( File.OpenRead( full ), Path.GetFileName( n ), false ) );
+}
 am.LoadClassDatabaseFromPackage( files[0].file.Metadata.UnityVersion );
 Console.WriteLine( $"Unity {files[0].file.Metadata.UnityVersion}; files: {string.Join( ", ", names )}" );
 
@@ -522,6 +529,8 @@ void Lods( string levelName )
 			var cur = perLod.GetValueOrDefault( s.Lod );
 			perLod[s.Lod] = (cur.All + 1, cur.On + (on ? 1 : 0), cur.Batched + (sb ? 1 : 0));
 		}
+	var exts = lvl.file.Metadata.Externals;
+	Console.WriteLine( $"{levelName}: externals: " + string.Join( ", ", exts.Select( ( e, n ) => $"[{n + 1}] '{e.PathName}'" ) ) + "; loaded: " + string.Join( ", ", files.Select( f => $"'{f.name}'" ) ) );
 	Console.WriteLine( $"{levelName}: LODGroups {groups.Count} (active in hierarchy {groupsOn}); renderers referenced by a LOD slot: {slots.Count}" );
 	foreach ( var (lod, c) in perLod ) Console.WriteLine( $"  LOD{lod}: renderers {c.All}, active+enabled {c.On}, static-batched {c.Batched}" );
 
