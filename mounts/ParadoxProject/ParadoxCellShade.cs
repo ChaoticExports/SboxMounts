@@ -73,13 +73,14 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 		"EdgePixels" => (0.5f, 6f),
 		"EdgeDepth" => (0.001f, 1f),
 		"EdgeNormal" => (0.01f, 2f),
-		"EdgeFadeStart" or "EdgeFadeEnd" or "RimDistance" => (0f, 1000f),
+		"EdgeFadeEnd" => (1f, 1000f), // 0/0 leaves the fade's smoothstep undefined
+		"EdgeFadeStart" or "RimDistance" => (0f, 1000f),
 		"RimPower" => (0.5f, 16f),
 		_ => (0f, 1f), // strengths and ink darkness
 	};
 
 	[ConCmd( "paradox_cellshade_set", Help = "Paradox Project: set a cel shading value, e.g. paradox_cellshade_set EdgePixels 2; no arguments lists them; 'reset' restores the defaults" )]
-	public static void Set( string name = "", float value = 0 )
+	public static void Set( string name = "", string value = "" )
 	{
 		if ( name.Equals( "reset", StringComparison.OrdinalIgnoreCase ) )
 		{
@@ -93,14 +94,18 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 			CelLog.Info( "Paradox cel shading: " + string.Join( ", ", Settings.Select( kv => $"{kv.Key} {kv.Value:0.###}" ) ) );
 			return;
 		}
-		if ( !float.IsFinite( value ) ) { CelLog.Warning( $"Paradox cel shading: {key} needs a number" ); return; }
+		if ( !float.TryParse( value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var number ) || !float.IsFinite( number ) )
+		{
+			CelLog.Warning( $"Paradox cel shading: {key} needs a number (now {Settings[key]:0.###})" );
+			return;
+		}
 		var (min, max) = Range( key );
-		value = Math.Clamp( value, min, max );
-		Settings[key] = value;
+		var clamped = Math.Clamp( number, min, max );
+		Settings[key] = clamped;
 		// The ink fade needs start below end.
-		if ( key == "EdgeFadeStart" && Settings["EdgeFadeEnd"] <= value ) Settings["EdgeFadeEnd"] = value + 1;
-		if ( key == "EdgeFadeEnd" && Settings["EdgeFadeStart"] >= value ) Settings["EdgeFadeStart"] = Math.Max( 0, value - 1 );
-		CelLog.Info( $"Paradox cel shading: {key} = {value:0.###}" + (value == min || value == max ? $" (allowed {min}..{max})" : "") );
+		if ( key == "EdgeFadeStart" && Settings["EdgeFadeEnd"] <= clamped ) Settings["EdgeFadeEnd"] = clamped + 1;
+		if ( key == "EdgeFadeEnd" && Settings["EdgeFadeStart"] >= clamped ) Settings["EdgeFadeStart"] = Math.Max( 0, clamped - 1 );
+		CelLog.Info( $"Paradox cel shading: {key} = {clamped:0.###}" + (clamped != number ? $" (allowed {min}..{max})" : "") );
 	}
 
 	/// <summary>
@@ -147,9 +152,9 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 /// <summary>
 /// Keeps a <see cref="ParadoxCellShade"/> on the scene's main camera (other cameras get none) while the level
 /// exists, and removes the one it added when the level goes, in case the camera outlives it.
+/// IUpdateSubscriber: s&box only calls OnUpdate on components carrying this marker, which its code generator adds and
+/// a dotnet-built mount doesn't get (see EchoDirector). Without it OnStart ran but the pass never reached the camera.
 /// </summary>
-// IUpdateSubscriber: s&box only calls OnUpdate on components carrying this marker, which its code generator adds and
-// a dotnet-built mount doesn't get (see EchoDirector). Without it OnStart ran but the pass never reached the camera.
 public sealed class ParadoxCellShadeAttach : Component, Sandbox.Internal.IUpdateSubscriber
 {
 	ParadoxCellShade? _added;
@@ -166,12 +171,13 @@ public sealed class ParadoxCellShadeAttach : Component, Sandbox.Internal.IUpdate
 		var camera = Scene.Camera;
 		if ( !camera.IsValid() ) camera = Game.ActiveScene?.Camera;
 		var existing = camera.IsValid() ? camera.GameObject.Components.Get<ParadoxCellShade>( true ) : null;
-		if ( !camera.IsValid() || existing is not null )
+		if ( existing is not null ) return;
+		if ( !camera.IsValid() )
 		{
 			if ( !_reported )
 			{
 				_reported = true;
-				ParadoxCellShade.Info( $"The Paradox Project: cel shading not added ({by}): camera {(camera.IsValid() ? camera.GameObject.Name : "none")}, existing pass {(existing is null ? "none" : $"enabled {existing.Enabled}")}" );
+				ParadoxCellShade.Info( $"The Paradox Project: cel shading waiting for a camera ({by})" );
 			}
 			return;
 		}
