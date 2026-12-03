@@ -9,14 +9,20 @@ namespace SboxMounts.ParadoxProject.Echo;
 /// weapons: it holds them (as a <see cref="BaseCombatWeapon.IHolder"/> with its own inventory) and fires them along
 /// the taped aim, so its shots hit and do damage. Weapons are picked up host-side (single player is the host).
 /// </summary>
-public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
+public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.IDamageable
 {
+	/// <summary>Echoes can be shot and killed; a dead echo drops as a ragdoll and stops for the rest of the cycle.</summary>
+	[Property] public float Health { get; set; } = 100f;
+
 	public EchoTape Tape { get; set; }
 
 	SkinnedModelRenderer _body;
 	CitizenAnimationHelper _anim;
 	BaseInventoryComponent _inventory;
-	bool _finished;
+	bool _finished, _dead;
+	CapsuleCollider _collider;
+	GameObject? _toolModel;
+	LineRenderer? _beam;
 	int _nextAction;
 	Ray? _shotAim;
 	EchoTape.Sample _pose;
@@ -27,6 +33,8 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 		_body = AddComponent<SkinnedModelRenderer>();
 		_body.Model = source?.Model ?? Model.Load( "models/citizen/citizen.vmdl" );
 		_body.UseAnimGraph = true;
+		// Weapons attach their world model to the holder's hand bone (hold_r); without bone objects it lands at the feet.
+		_body.CreateBoneObjects = true;
 		if ( source.IsValid() )
 		{
 			_body.Tint = source!.Tint;
@@ -54,6 +62,16 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 		_anim = AddComponent<CitizenAnimationHelper>();
 		_anim.Target = _body;
 
+		// A body: the player bumps into it, props bounce off it, and bullets hit it (moved by transform, so keyframed).
+		_collider = AddComponent<CapsuleCollider>();
+		_collider.Start = Vector3.Up * 16f;
+		_collider.End = Vector3.Up * 56f;
+		_collider.Radius = 16f;
+		_collider.Static = false;
+		// Kinematic: driven by the tape, but it still shoves the dynamic props it walks into.
+		var rb = AddComponent<Rigidbody>();
+		rb.MotionEnabled = false;
+
 		_inventory = AddComponent<BaseInventoryComponent>();
 		// Left on automatic pumping, the inventory would run the active weapon's OnControl, which reads the real
 		// player's input: every click would fire the echo's gun too. The echo only fires what the tape says.
@@ -80,7 +98,7 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 	/// <summary>Pose the echo at cycle time <paramref name="time"/> and redo the actions up to it.</summary>
 	public void Apply( float time )
 	{
-		if ( Tape is null || _anim is null ) return;
+		if ( Tape is null || _anim is null || _dead ) return;
 
 		// Not out of the spawn room yet (the run's exit time), or the recorded run is over: the echo isn't there.
 		if ( Tape.Samples.Count == 0 || time < Tape.Samples[0].Time || time > Tape.Length + 0.5f )
@@ -91,6 +109,7 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 		if ( _finished ) { _finished = false; GameObject.Enabled = true; }
 
 		_pose = Tape.At( time );
+		_collider.End = Vector3.Up * (_pose.Ducking ? 36f : 56f);
 		WorldPosition = _pose.Position;
 		WorldRotation = Rotation.FromYaw( _pose.Yaw );
 
@@ -112,8 +131,13 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 	{
 		switch ( action.Kind )
 		{
+			case EchoTape.ActionKind.EquipTool:
+				_inventory.ForceHolster();
+				ShowTool( action.Prefab );
+				break;
 			case EchoTape.ActionKind.Equip:
 				{
+					ShowTool( null );
 					var item = _inventory.Items.FirstOrDefault( i => i.IsValid() && SourceOf( i.GameObject ) == action.Prefab )
 						?? (action.Prefab is null ? null : _inventory.Pickup( action.Prefab ));
 					if ( item.IsValid() ) _inventory.Switch( item );
@@ -121,6 +145,7 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 				}
 			case EchoTape.ActionKind.Holster:
 				_inventory.ForceHolster();
+				ShowTool( null );
 				break;
 			case EchoTape.ActionKind.Primary:
 			case EchoTape.ActionKind.Secondary:
@@ -141,6 +166,69 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 					break;
 				}
 		}
+	}
+
+	/// <summary>
+	/// Put a tool's world model in the echo's hand without creating the tool itself (tools assume a player owner).
+	/// Reads WorldModelPrefab / HoldBone off the prefab's weapon component.
+	/// </summary>
+	void ShowTool( string? prefabPath )
+	{
+		if ( _toolModel.IsValid() ) _toolModel!.Destroy();
+		_toolModel = null;
+		_anim.HoldType = CitizenAnimationHelper.HoldTypes.None;
+		if ( prefabPath is null ) return;
+
+		var prefab = GameObject.GetPrefab( prefabPath );
+		var weapon = prefab?.Components.Get<BaseCombatWeapon>( FindMode.EverythingInSelfAndDescendants );
+		if ( weapon?.WorldModelPrefab is not { } model ) return;
+
+		var parent = _body.GetBoneObject( weapon.HoldBone ) ?? GameObject;
+		_toolModel = model.Clone( new CloneConfig { Parent = parent, StartEnabled = true, Transform = global::Transform.Zero } );
+		_toolModel.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		_anim.HoldType = CitizenAnimationHelper.HoldTypes.Pistol;
+	}
+
+	/// <summary>The physgun beam while the echo's run was carrying something with it; null hides it.</summary>
+	public void SetBeam( Vector3? target )
+	{
+		if ( target is null || !_toolModel.IsValid() || _dead )
+		{
+			if ( _beam.IsValid() ) _beam!.Enabled = false;
+			return;
+		}
+		if ( !_beam.IsValid() )
+		{
+			_beam = AddComponent<LineRenderer>();
+			_beam.UseVectorPoints = true;
+			_beam.Color = new Color( 0.3f, 0.75f, 1f );
+			_beam.Width = 1.5f;
+		}
+		_beam!.Enabled = true;
+		_beam.VectorPoints = new List<Vector3> { _toolModel!.WorldPosition + _toolModel.WorldRotation.Forward * 12f, target.Value };
+	}
+
+	void IDamageable.OnDamage( in DamageInfo damage )
+	{
+		if ( _dead ) return;
+		Health -= damage.Damage;
+		if ( Health > 0 ) return;
+
+		// Down: holster, drop the collider, and let the body fall as a ragdoll where it stands.
+		_dead = true;
+		EchoDirector.EchoLog.Info( $"Echo (cycle {Tape?.Cycle}) killed by {damage.Attacker?.Name ?? "something"}" );
+		_inventory.ForceHolster();
+		ShowTool( null );
+		SetBeam( null );
+		_collider.Enabled = false;
+		if ( Components.Get<Rigidbody>() is { } root ) root.Enabled = false;
+		_anim.Enabled = false;
+		var physics = AddComponent<ModelPhysics>();
+		physics.Renderer = _body;
+		physics.Model = _body.Model;
+		if ( damage.Impulse is { } impulse )
+			foreach ( var body in physics.Bodies )
+				if ( body.Component.IsValid() ) body.Component.ApplyImpulse( impulse );
 	}
 
 	/// <summary>The prefab a weapon was made from: its own GameObject's, or the nearest ancestor's below the holder.</summary>

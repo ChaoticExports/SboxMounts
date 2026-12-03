@@ -301,12 +301,13 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	void TapeWeapon( PlayerController player )
 	{
 		var active = _playerInventory.IsValid() ? _playerInventory!.ActiveItem : null;
-		// Tools count as empty hands: echoes don't carry them.
-		var source = active.IsValid() && active is BaseCombatWeapon w && !EchoGhost.IsTool( w ) ? EchoGhost.SourceOf( active.GameObject ) : null;
+		var weapon = active.IsValid() ? active as BaseCombatWeapon : null;
+		var source = weapon is not null ? EchoGhost.SourceOf( weapon.GameObject ) : null;
 		var holding = source is not null;
 
+		// Tools are shown in the echo's hand but never used (their effect comes back through the taped spawns/carries).
 		if ( holding && source != _lastWeapon )
-			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Equip, Prefab: source ) );
+			AddAction( new EchoTape.TapedAction( Clock, EchoGhost.IsTool( weapon! ) ? EchoTape.ActionKind.EquipTool : EchoTape.ActionKind.Equip, Prefab: source ) );
 		else if ( !holding && _hadWeapon )
 			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Holster ) );
 
@@ -410,6 +411,8 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	{
 		foreach ( var tape in _catalog )
 		{
+			var echo = _echoes.FirstOrDefault( e => e.IsValid() && e.Tape == tape );
+			Vector3? beam = null;
 			foreach ( var hold in tape.Holds )
 			{
 				if ( Clock < hold.Start || _released.Contains( hold ) ) continue;
@@ -420,6 +423,7 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 				if ( Clock <= hold.End )
 				{
 					target.WorldTransform = hold.At( Clock );
+					beam = target.WorldPosition;
 					foreach ( var rb in bodies )
 					{
 						rb.MotionEnabled = true;
@@ -439,6 +443,8 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 					rb.AngularVelocity = hold.ReleaseAngularVelocity;
 				}
 			}
+			// Only shows while the echo holds a tool (an E-carry stays bare-handed, as in the game).
+			echo?.SetBeam( beam );
 		}
 	}
 
