@@ -42,7 +42,7 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 	/// that weaker than the game with thin outlines (playtest 2026-12-03), so bands, ink and rim are pushed towards
 	/// CellShadeTrial_C. Distances are Unity metres (converted to inches when set).
 	/// </summary>
-	static readonly Dictionary<string, float> Settings = new()
+	static readonly Dictionary<string, float> Defaults = new()
 	{
 		["BandStops"] = 0.6f,
 		["BandSoftness"] = 0.12f,
@@ -61,17 +61,46 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 		["RimDistance"] = 10f,
 	};
 
-	[ConCmd( "paradox_cellshade_set", Help = "Paradox Project: set a cel shading value, e.g. paradox_cellshade_set EdgePixels 2 (no arguments lists them)" )]
+	static readonly Dictionary<string, float> Settings = new( Defaults );
+
+	/// <summary>Allowed range per setting, so a typo can't blank the screen (BandStops 0 divides by zero).</summary>
+	static (float Min, float Max) Range( string key ) => key switch
+	{
+		"BandStops" => (0.1f, 3f),
+		"BandSoftness" => (0.01f, 0.5f),
+		"EmissiveCutoff" => (0.1f, 20f),
+		"Saturation" => (0f, 3f),
+		"EdgePixels" => (0.5f, 6f),
+		"EdgeDepth" => (0.001f, 1f),
+		"EdgeNormal" => (0.01f, 2f),
+		"EdgeFadeStart" or "EdgeFadeEnd" or "RimDistance" => (0f, 1000f),
+		"RimPower" => (0.5f, 16f),
+		_ => (0f, 1f), // strengths and ink darkness
+	};
+
+	[ConCmd( "paradox_cellshade_set", Help = "Paradox Project: set a cel shading value, e.g. paradox_cellshade_set EdgePixels 2; no arguments lists them; 'reset' restores the defaults" )]
 	public static void Set( string name = "", float value = 0 )
 	{
+		if ( name.Equals( "reset", StringComparison.OrdinalIgnoreCase ) )
+		{
+			foreach ( var (k, v) in Defaults ) Settings[k] = v;
+			CelLog.Info( "Paradox cel shading: defaults restored" );
+			return;
+		}
 		var key = Settings.Keys.FirstOrDefault( k => k.Equals( name, StringComparison.OrdinalIgnoreCase ) );
 		if ( key is null )
 		{
 			CelLog.Info( "Paradox cel shading: " + string.Join( ", ", Settings.Select( kv => $"{kv.Key} {kv.Value:0.###}" ) ) );
 			return;
 		}
+		if ( !float.IsFinite( value ) ) { CelLog.Warning( $"Paradox cel shading: {key} needs a number" ); return; }
+		var (min, max) = Range( key );
+		value = Math.Clamp( value, min, max );
 		Settings[key] = value;
-		CelLog.Info( $"Paradox cel shading: {key} = {value:0.###}" );
+		// The ink fade needs start below end.
+		if ( key == "EdgeFadeStart" && Settings["EdgeFadeEnd"] <= value ) Settings["EdgeFadeEnd"] = value + 1;
+		if ( key == "EdgeFadeEnd" && Settings["EdgeFadeStart"] >= value ) Settings["EdgeFadeStart"] = Math.Max( 0, value - 1 );
+		CelLog.Info( $"Paradox cel shading: {key} = {value:0.###}" + (value == min || value == max ? $" (allowed {min}..{max})" : "") );
 	}
 
 	/// <summary>
@@ -119,7 +148,9 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 /// Keeps a <see cref="ParadoxCellShade"/> on the scene's main camera (other cameras get none) while the level
 /// exists, and removes the one it added when the level goes, in case the camera outlives it.
 /// </summary>
-public sealed class ParadoxCellShadeAttach : Component
+// IUpdateSubscriber: s&box only calls OnUpdate on components carrying this marker, which its code generator adds and
+// a dotnet-built mount doesn't get (see EchoDirector). Without it OnStart ran but the pass never reached the camera.
+public sealed class ParadoxCellShadeAttach : Component, Sandbox.Internal.IUpdateSubscriber
 {
 	ParadoxCellShade? _added;
 
