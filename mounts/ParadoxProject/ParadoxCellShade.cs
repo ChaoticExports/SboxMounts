@@ -9,7 +9,7 @@ namespace SboxMounts.ParadoxProject;
 /// Trial" on PC_Renderer, material CellShadeTrial_B) that bands the lit image, inks depth and normal edges and adds a
 /// rim, before transparents. This draws the port of it (Shaders/paradox_cellshade.shader) after the opaque pass with
 /// CellShadeTrial_B's settings. A post process only runs on a camera's GameObject or inside a volume (one sitting
-/// loose in the level never rendered, playtest 2026-12-03), so the level gets an <see cref="Attach"/> that puts the
+/// loose in the level never rendered, playtest 2026-12-03), so the level gets an <see cref="ParadoxCellShadeAttach"/> that puts the
 /// pass on the scene's main camera only, including a camera that appears later, and takes it off again
 /// with the level. <c>paradox_cellshade 0</c> turns it off.
 /// </summary>
@@ -27,8 +27,18 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 	public static void Toggle( int on )
 	{
 		_enabled = on != 0;
-		CelLog.Info( $"Paradox cel shading {(_enabled ? "on" : "off")}" );
+		var camera = Game.ActiveScene?.Camera;
+		var count = Game.ActiveScene?.GetAllComponents<ParadoxCellShade>().Count() ?? 0;
+		CelLog.Info( $"Paradox cel shading {(_enabled ? "on" : "off")} (camera {(camera.IsValid() ? camera.GameObject.Name : "none")}, {count} passes in the scene, ran {_logged})" );
+		// Also attach it here, for a scene where the level's attacher isn't running.
+		if ( _enabled && count == 0 && camera.IsValid() )
+		{
+			camera.GameObject.Components.Create<ParadoxCellShade>();
+			CelLog.Info( $"The Paradox Project: cel shading added to camera '{camera.GameObject.Name}' by paradox_cellshade" );
+		}
 	}
+
+	internal static void Info( string message ) => CelLog.Info( message );
 
 	/// <summary>
 	/// Adds the pass to a built Paradox level, if the compiled shader is deployed in the mount's Assets\shaders.
@@ -48,30 +58,8 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 		var go = root.Scene.CreateObject( true );
 		go.Name = "Cel Shading";
 		go.Parent = root;
-		go.AddComponent<Attach>();
-	}
-
-	/// <summary>
-	/// Keeps a <see cref="ParadoxCellShade"/> on the scene's main camera (other cameras get none) while the level
-	/// exists, and removes the one it added when the level goes, in case the camera outlives it.
-	/// </summary>
-	public sealed class Attach : Component
-	{
-		ParadoxCellShade? _added;
-
-		protected override void OnUpdate()
-		{
-			var camera = Scene.Camera;
-			if ( !camera.IsValid() || camera.GameObject.Components.Get<ParadoxCellShade>( true ) is not null ) return;
-			_added = camera.GameObject.Components.Create<ParadoxCellShade>();
-			CelLog.Info( $"The Paradox Project: cel shading added to camera '{camera.GameObject.Name}'" );
-		}
-
-		protected override void OnDestroy()
-		{
-			if ( _added.IsValid() ) _added.Destroy();
-			_added = null;
-		}
+		go.AddComponent<ParadoxCellShadeAttach>();
+		CelLog.Info( "The Paradox Project: cel shading attacher added to the level" );
 	}
 
 	public override void Render()
@@ -104,5 +92,30 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 		Attributes.Set( "RimDistance", 10f * Metre );
 
 		Blit( BlitMode.WithBackbuffer( _material, Stage.AfterOpaque, 100, false ), "ParadoxCellShade" );
+	}
+}
+
+/// <summary>
+/// Keeps a <see cref="ParadoxCellShade"/> on the scene's main camera (other cameras get none) while the level
+/// exists, and removes the one it added when the level goes, in case the camera outlives it.
+/// </summary>
+public sealed class ParadoxCellShadeAttach : Component
+{
+	ParadoxCellShade? _added;
+
+	protected override void OnStart() => ParadoxCellShade.Info( $"The Paradox Project: cel shading attacher running in '{Scene?.Name}'" );
+
+	protected override void OnUpdate()
+	{
+		var camera = Scene.Camera;
+		if ( !camera.IsValid() || camera.GameObject.Components.Get<ParadoxCellShade>( true ) is not null ) return;
+		_added = camera.GameObject.Components.Create<ParadoxCellShade>();
+		ParadoxCellShade.Info( $"The Paradox Project: cel shading added to camera '{camera.GameObject.Name}'" );
+	}
+
+	protected override void OnDestroy()
+	{
+		if ( _added.IsValid() ) _added.Destroy();
+		_added = null;
 	}
 }
