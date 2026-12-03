@@ -11,13 +11,49 @@ public sealed class EchoTape
 {
 	public readonly record struct Sample( float Time, Vector3 Position, float Yaw, Angles Look, Vector3 Velocity, bool Grounded, bool Ducking );
 
-	public enum ActionKind { Equip, Holster, Primary, Secondary, Spawn }
+	public enum ActionKind { Equip, Holster, Primary, Secondary, Spawn, Despawn }
 
 	/// <param name="Prefab">Equip: the weapon prefab path.</param>
 	/// <param name="Aim">Primary/Secondary: the aim ray the shot left on.</param>
 	/// <param name="Template">Spawn: a disabled copy of what was spawned, kept under the director.</param>
 	/// <param name="At">Spawn: where it appeared.</param>
-	public readonly record struct TapedAction( float Time, ActionKind Kind, string? Prefab = null, Ray Aim = default, GameObject? Template = null, Transform At = default );
+	/// <param name="Index">Spawn/Despawn: which of this run's spawns (0, 1, ...), so an undo removes the right copy.</param>
+	public readonly record struct TapedAction( float Time, ActionKind Kind, string? Prefab = null, Ray Aim = default, GameObject? Template = null, Transform At = default, int Index = -1 );
+
+	/// <summary>
+	/// A prop the player carried (physgun or E) from <see cref="Start"/> to <see cref="End"/>: its path, and how it was let
+	/// go. <see cref="Prop"/> is a spawn index (0+) of this run, or <c>-2 - i</c> for prop <c>i</c> of the world snapshot.
+	/// </summary>
+	public sealed class Hold
+	{
+		public int Prop { get; init; }
+		public float Start { get; init; }
+		public float End { get; set; } = float.MaxValue;
+		public List<(float Time, Transform At)> Path { get; } = new();
+		public Vector3 ReleaseVelocity { get; set; }
+		public Vector3 ReleaseAngularVelocity { get; set; }
+		public bool Frozen { get; set; }
+
+		public Transform At( float time )
+		{
+			if ( Path.Count == 0 ) return default;
+			if ( time <= Path[0].Time ) return Path[0].At;
+			for ( int i = 1; i < Path.Count; i++ )
+			{
+				if ( Path[i].Time < time ) continue;
+				var (ta, a) = Path[i - 1];
+				var (tb, b) = Path[i];
+				var t = (time - ta) / Math.Max( tb - ta, 0.0001f );
+				return new Transform( Vector3.Lerp( a.Position, b.Position, t ), Rotation.Slerp( a.Rotation, b.Rotation, t ), a.Scale );
+			}
+			return Path[^1].At;
+		}
+	}
+
+	/// <summary>Cycle time the player left the safe room and taping began (0 when there's no safe room).</summary>
+	public float StartTime { get; set; }
+
+	public List<Hold> Holds { get; } = new();
 
 	public int Cycle { get; init; }
 	public List<Sample> Samples { get; } = new();

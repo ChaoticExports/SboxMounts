@@ -21,7 +21,7 @@ public class ParadoxProjectMount : UnityGameMount
 		var echo = root.Scene.CreateObject( true );
 		echo.Name = "Echo Director";
 		echo.Parent = root;
-		echo.AddComponent<EchoDirector>();
+		var director = echo.AddComponent<EchoDirector>();
 
 		// The Safe Room card readers that end the cycle / collapse the timeline in the game.
 		foreach ( var go in Descendants( root ) )
@@ -35,6 +35,8 @@ public class ParadoxProjectMount : UnityGameMount
 			if ( kind is null ) continue;
 
 			go.AddComponent<EchoButton>().Action = kind.Value;
+			// The card readers live in the spawn room (FMF3_SpawnRoom), so this level has the game's safe room.
+			director.SafeRoom = SpawnRoomZone.Transform( root.WorldTransform );
 			// Pressing traces against colliders; the card readers had none in Unity.
 			if ( go.Components.Get<Collider>() is null && go.Components.Get<ModelRenderer>() is { Model: { } model } )
 			{
@@ -44,6 +46,13 @@ public class ParadoxProjectMount : UnityGameMount
 			}
 		}
 	}
+
+	/// <summary>
+	/// SpawnRoom/SpawnRoomZone in FacilityDraft3: the FMF3_SpawnRoom trigger box (size 30x12x45 m, centre (7, 5, -22.65)) in
+	/// the instance at (7.5, 15, 15) turned 180 degrees about Y, i.e. Unity world x -14.5..15.5, y 14..26, z 15.15..60.15,
+	/// converted with (x, y, z) -> (z, -x, y) x 39.37.
+	/// </summary>
+	static readonly BBox SpawnRoomZone = new( new Vector3( 15.15f, -15.5f, 14f ) * 39.37f, new Vector3( 60.15f, 14.5f, 26f ) * 39.37f );
 
 	static IEnumerable<GameObject> Descendants( GameObject root )
 	{
