@@ -181,6 +181,12 @@ public abstract class UnityGameMount : BaseGameMount
 		return Task.CompletedTask;
 	}
 
+	/// <summary>
+	/// Called after a Unity level is rebuilt as an s&box scene, inside the scene's build scope. A game mount can add its
+	/// own gameplay components here (they ship in the mount assembly and are exposed to the game's type library).
+	/// </summary>
+	protected internal virtual void OnLevelBuilt( GameObject root, string levelFile ) { }
+
 	/// <summary>Scene names from BuildSettings (globalgamemanagers), in build order; "Assets/Scenes/Lobby.unity" -> "Lobby".</summary>
 	List<string> BuildSceneNames( AssetsManager am, List<AssetsFileInstance> loaded )
 	{
