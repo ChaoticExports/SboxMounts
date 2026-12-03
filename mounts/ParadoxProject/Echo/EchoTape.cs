@@ -11,8 +11,11 @@ public sealed class EchoTape
 {
 	public readonly record struct Sample( float Time, Vector3 Position, float Yaw, Angles Look, Vector3 Velocity, bool Grounded, bool Ducking );
 
-	/// <summary>EquipTool: a Sandbox tool (physgun, toolgun...) shown in the echo's hand but never fired.</summary>
-	public enum ActionKind { Equip, Holster, Primary, Secondary, Spawn, Despawn, EquipTool }
+	/// <summary>
+	/// EquipTool: a Sandbox tool (physgun, toolgun...) shown in the echo's hand but never fired. Kill: a spawn of this run
+	/// died (not undone), so the echo's copy is killed. Death: the player died here; the run ends and the echo drops.
+	/// </summary>
+	public enum ActionKind { Equip, Holster, Primary, Secondary, Spawn, Despawn, EquipTool, Kill, Death }
 
 	/// <param name="Prefab">Equip: the weapon prefab path.</param>
 	/// <param name="Aim">Primary/Secondary: the aim ray the shot left on.</param>
@@ -57,6 +60,9 @@ public sealed class EchoTape
 	public List<Hold> Holds { get; } = new();
 
 	public int Cycle { get; init; }
+
+	/// <summary>Which run of the cycle: a death ends a run, and the respawned player's next exit starts the next one.</summary>
+	public int Run { get; init; } = 1;
 	public List<Sample> Samples { get; } = new();
 
 	/// <summary>In time order (they're added as they happen).</summary>
