@@ -27,7 +27,8 @@ public sealed class EchoGhost : Component
 
 		foreach ( var model in clothing )
 		{
-			var piece = new GameObject( true, "clothing" );
+			var piece = Scene.CreateObject( true );
+			piece.Name = "clothing";
 			piece.Parent = GameObject;
 			var r = piece.AddComponent<SkinnedModelRenderer>();
 			r.Model = model;

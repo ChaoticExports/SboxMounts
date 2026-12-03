@@ -52,29 +52,33 @@ public sealed class EchoDirector : Component
 			BeginCycle();
 		}
 
-		if ( Input.Keyboard.Pressed( "F6" ) ) { EndCycle(); return; }
-		if ( Input.Keyboard.Pressed( "F7" ) ) { Collapse(); return; }
+		if ( Input.Keyboard.Pressed( "F6" ) ) EndCycle();
+		else if ( Input.Keyboard.Pressed( "F7" ) ) Collapse();
+		else Tick( player );
 
-		Clock += Time.Delta;
+		// Every frame, cycle change or not: the HUD command list is rebuilt each frame.
+		DrawHud( null );
+	}
 
+	void Tick( PlayerController player )
+	{
+		// Sample before advancing so every tape starts at t = 0.
 		if ( Clock >= _nextSample )
 		{
+			// The controller root stays unrotated; facing lives in the eye angles (and the body renderer).
 			_recording.Samples.Add( new EchoTape.Sample(
-				Clock, player.WorldPosition, player.WorldRotation.Yaw(), player.EyeAngles,
+				Clock, player.WorldPosition, player.EyeAngles.yaw, player.EyeAngles,
 				player.Velocity, player.IsOnGround, player.IsDucking ) );
 			_nextSample = Clock + 1f / Math.Max( SamplesPerSecond, 1f );
 		}
+
+		Clock += Time.Delta;
 
 		foreach ( var echo in _echoes )
 			echo.Apply( Clock );
 
 		if ( Clock >= CycleSeconds )
-		{
 			EndCycle();
-			return;
-		}
-
-		DrawHud( null );
 	}
 
 	/// <summary>Finish this cycle: keep the tape, reset to the timeline start, replay every run so far.</summary>
@@ -106,8 +110,10 @@ public sealed class EchoDirector : Component
 		var player = FindPlayer();
 		if ( player is not null && _timelineStart is { } start )
 		{
+			// Teleport the body and kill its momentum; facing is the eye angles (the root stays unrotated).
 			player.WorldPosition = start.Position;
-			player.WorldRotation = start.Rotation;
+			if ( player.Body.IsValid() ) player.Body.Velocity = Vector3.Zero;
+			player.IsDucking = false;
 			player.EyeAngles = _startLook;
 		}
 
@@ -120,13 +126,23 @@ public sealed class EchoDirector : Component
 		var (body, clothing) = Appearance( player );
 		foreach ( var tape in _catalog )
 		{
-			var go = new GameObject( true, $"Echo (cycle {tape.Cycle})" );
+			// Created in the director's own scene and parented to it, so they go away with it.
+			var go = Scene.CreateObject( true );
+			go.Name = $"Echo (cycle {tape.Cycle})";
+			go.Parent = GameObject;
 			var echo = go.AddComponent<EchoGhost>();
 			echo.Tape = tape;
 			echo.Setup( body, clothing );
 			echo.Apply( 0 );
 			_echoes.Add( echo );
 		}
+	}
+
+	protected override void OnDestroy()
+	{
+		foreach ( var echo in _echoes )
+			if ( echo.IsValid() ) echo.GameObject.Destroy();
+		_echoes.Clear();
 	}
 
 	/// <summary>Echoes wear the player's own body and clothing; the citizen if there's no body to copy.</summary>

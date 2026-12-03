@@ -18,7 +18,8 @@ public class ParadoxProjectMount : UnityGameMount
 	/// <summary>Every Paradox level runs the echo loop.</summary>
 	protected internal override void OnLevelBuilt( GameObject root, string levelFile )
 	{
-		var echo = new GameObject( true, "Echo Director" );
+		var echo = root.Scene.CreateObject( true );
+		echo.Name = "Echo Director";
 		echo.Parent = root;
 		echo.AddComponent<EchoDirector>();
 
