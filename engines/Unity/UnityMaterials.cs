@@ -62,7 +62,9 @@ public static class UnityMaterials
 		material.Set( "g_tMetalness", Texture.White ); // scaled by g_flMetalness
 		material.Set( "g_tTintMask", Texture.White );
 		material.Set( "g_tSelfIllumMask", Texture.Black );
+		// The tint's alpha is opacity, which goes through g_flOpacityScale below, not the tint.
 		material.Set( "g_vColorTint", props.Tint.WithAlpha( 1f ) );
+		// complex.shader has one UV transform for every slot; Unity's main texture tiling is the one that matters.
 		material.Set( "g_vTexCoordScale", props.TexScale );
 		material.Set( "g_vTexCoordOffset", props.TexOffset );
 		if ( props.Translucent )
@@ -73,7 +75,7 @@ public static class UnityMaterials
 			material.SetFeature( "F_DO_NOT_CAST_SHADOWS", 1 );
 			material.Set( "g_flOpacityScale", props.Tint.a );
 		}
-		else if ( props.AlphaTest )
+		else if ( props.AlphaTest ) // translucent wins: blending already fades the clipped texels
 		{
 			material.SetFeature( "F_ALPHA_TEST", 1 );
 			material.Set( "g_flAlphaTestReference", props.Cutoff );
@@ -99,9 +101,10 @@ public static class UnityMaterials
 		{
 			var env = pair["second"];
 			textures[pair["first"].AsString] = AssetPPtr.FromField( env["m_Texture"] );
-			tiling[pair["first"].AsString] = (
-				new Vector2( env["m_Scale"]["x"].AsFloat, env["m_Scale"]["y"].AsFloat ),
-				new Vector2( env["m_Offset"]["x"].AsFloat, env["m_Offset"]["y"].AsFloat ));
+			var scale = env["m_Scale"].IsDummy ? Vector2.One : new Vector2( env["m_Scale"]["x"].AsFloat, env["m_Scale"]["y"].AsFloat );
+			var offset = env["m_Offset"].IsDummy ? Vector2.Zero : new Vector2( env["m_Offset"]["x"].AsFloat, env["m_Offset"]["y"].AsFloat );
+			if ( scale.x == 0 || scale.y == 0 ) scale = Vector2.One; // a zero scale would collapse the texture to one texel
+			tiling[pair["first"].AsString] = (scale, offset);
 		}
 
 		var colors = new Dictionary<string, Color>( StringComparer.Ordinal );
@@ -119,7 +122,8 @@ public static class UnityMaterials
 		var smoothness = floats.TryGetValue( "_Smoothness", out var sm ) ? sm : floats.TryGetValue( "_Glossiness", out var gl ) ? gl : 0.3f;
 		var metal = floats.TryGetValue( "_Metallic", out var mt ) ? mt : 0f;
 
-		// URP/Synty transparent surface, or a custom queue in Unity's Transparent range (3000-4999).
+		// URP/Synty transparent surface, or a custom queue in Unity's Transparent range (3000-4999). Additive particle
+		// materials in that range come out alpha-blended rather than additive; fine for level glass.
 		var queue = mat["m_CustomRenderQueue"].IsDummy ? -1 : mat["m_CustomRenderQueue"].AsInt;
 		var translucent = (floats.TryGetValue( "_Surface", out var surface ) && surface >= 0.5f) || queue is >= 3000 and < 5000;
 		var alphaTest = floats.TryGetValue( "_AlphaClip", out var clip ) && clip >= 0.5f;
