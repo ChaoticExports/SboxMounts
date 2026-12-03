@@ -1,4 +1,4 @@
-﻿using AssetsTools.NET;
+using AssetsTools.NET;
 using AssetsTools.NET.Extra;
 
 // UnityProbe: read-only diagnostics for a Unity player build, opened the way the s&box Unity mount opens it.
@@ -8,6 +8,11 @@ using AssetsTools.NET.Extra;
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> find <substring>        (list mesh names containing it; * = all)
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> level [level0]
 //       Build scene list, renderer/static-batch counts, lights by type and "spawn" GameObjects of one scene file.
+//   dotnet run --project tools/UnityProbe -- <Game_Data dir> go <regex> [level0]
+//       GameObjects whose name matches: active-in-hierarchy, path, components, and for renderers enabled state,
+//       static batching, LODGroup slot and materials (shader, texture properties, formats). Children to depth 3.
+//   dotnet run --project tools/UnityProbe -- <Game_Data dir> lods [level0]
+//       LODGroup count, and how many renderers sit in LOD0 vs LOD1+ slots (active+enabled).
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> mipcheck <file> <pathId> <outDir>
 //       Reverses a Texture2D's mip chain the way UnityTextures.Create does (largest-first -> smallest-first), reads every
 //       mip back at smallest-first offsets and compares it to the original, then writes <outDir>/<name>.dds (standard
@@ -48,6 +53,8 @@ switch ( mode )
 	case "mesh": Meshes( args.Skip( 2 ).ToArray() ); break;
 	case "level": Level( args.Length > 2 ? args[2] : "level0" ); break;
 	case "mipcheck": MipCheck( args[2], long.Parse( args[3] ), args[4] ); break;
+	case "go": GameObjects( args.Length > 3 ? args[3] : "level0", args[2] ); break;
+	case "lods": Lods( args.Length > 2 ? args[2] : "level0" ); break;
 	default: Console.WriteLine( $"unknown mode {mode}" ); return 1;
 }
 return 0;
@@ -446,6 +453,163 @@ void Level( string levelName )
 		Console.WriteLine( $"  {g.Count(),4} x {g.Key}" );
 }
 
+SceneGraph BuildGraph( AssetsFileInstance lvl )
+{
+	var sg = new SceneGraph();
+	foreach ( var i in lvl.file.GetAssetsOfType( AssetClassID.GameObject ) )
+	{
+		var g = am.GetBaseField( lvl, i );
+		sg.Name[i.PathId] = g["m_Name"].AsString;
+		sg.Active[i.PathId] = g["m_IsActive"].AsBool;
+		sg.Components[i.PathId] = g["m_Component.Array"].Children.Select( c => c["component.m_PathID"].AsLong ).ToList();
+	}
+	var goOfTransform = new Dictionary<long, long>();
+	var fatherOf = new Dictionary<long, long>();
+	foreach ( var type in new[] { AssetClassID.Transform, AssetClassID.RectTransform } )
+		foreach ( var i in lvl.file.GetAssetsOfType( type ) )
+		{
+			var t = am.GetBaseField( lvl, i );
+			goOfTransform[i.PathId] = t["m_GameObject.m_PathID"].AsLong;
+			fatherOf[i.PathId] = t["m_Father.m_PathID"].AsLong;
+		}
+	foreach ( var (tr, go) in goOfTransform )
+	{
+		var f = fatherOf[tr];
+		var pgo = f != 0 && goOfTransform.TryGetValue( f, out var x ) ? x : 0;
+		sg.ParentGo[go] = pgo;
+		if ( pgo != 0 )
+		{
+			if ( !sg.ChildGos.TryGetValue( pgo, out var l ) ) sg.ChildGos[pgo] = l = new();
+			l.Add( go );
+		}
+	}
+	return sg;
+}
+
+// renderer pathId -> (LODGroup GameObject, LOD index)
+Dictionary<long, (long Group, int Lod)> LodSlots( AssetsFileInstance lvl )
+{
+	var slots = new Dictionary<long, (long, int)>();
+	foreach ( var i in lvl.file.GetAssetsOfType( AssetClassID.LODGroup ) )
+	{
+		var g = am.GetBaseField( lvl, i );
+		var lods = g["m_LODs.Array"].Children;
+		for ( var n = 0; n < lods.Count; n++ )
+			foreach ( var r in lods[n]["renderers.Array"].Children )
+			{
+				var pid = r["renderer.m_PathID"].AsLong;
+				if ( pid != 0 && !slots.ContainsKey( pid ) ) slots[pid] = (g["m_GameObject.m_PathID"].AsLong, n);
+			}
+	}
+	return slots;
+}
+
+void Lods( string levelName )
+{
+	var lvl = files.First( f => f.name == levelName );
+	var sg = BuildGraph( lvl );
+	var slots = LodSlots( lvl );
+	var groups = lvl.file.GetAssetsOfType( AssetClassID.LODGroup );
+	int groupsOn = groups.Count( i => sg.ActiveInHierarchy( am.GetBaseField( lvl, i )["m_GameObject.m_PathID"].AsLong ) );
+	var perLod = new SortedDictionary<int, (int All, int On, int Batched)>();
+	foreach ( var type in new[] { AssetClassID.MeshRenderer, AssetClassID.SkinnedMeshRenderer } )
+		foreach ( var i in lvl.file.GetAssetsOfType( type ) )
+		{
+			if ( !slots.TryGetValue( i.PathId, out var s ) ) continue;
+			var r = am.GetBaseField( lvl, i );
+			var on = r["m_Enabled"].AsBool && sg.ActiveInHierarchy( r["m_GameObject.m_PathID"].AsLong );
+			var sb = type == AssetClassID.MeshRenderer && r["m_StaticBatchInfo"]["subMeshCount"].AsUInt > 0;
+			var cur = perLod.GetValueOrDefault( s.Lod );
+			perLod[s.Lod] = (cur.All + 1, cur.On + (on ? 1 : 0), cur.Batched + (sb ? 1 : 0));
+		}
+	Console.WriteLine( $"{levelName}: LODGroups {groups.Count} (active in hierarchy {groupsOn}); renderers referenced by a LOD slot: {slots.Count}" );
+	foreach ( var (lod, c) in perLod ) Console.WriteLine( $"  LOD{lod}: renderers {c.All}, active+enabled {c.On}, static-batched {c.Batched}" );
+
+	// MeshFilters whose mesh lives in another file that is not loaded (e.g. Unity's built-in primitives).
+	var ext = new Dictionary<string, int>();
+	foreach ( var i in lvl.file.GetAssetsOfType( AssetClassID.MeshFilter ) )
+	{
+		var mf = am.GetBaseField( lvl, i );
+		var fid = mf["m_Mesh.m_FileID"].AsInt;
+		if ( fid == 0 || !sg.ActiveInHierarchy( mf["m_GameObject.m_PathID"].AsLong ) ) continue;
+		if ( am.GetExtAsset( lvl, mf["m_Mesh"], true ).info != null ) continue;
+		var k = $"{ExternalName( lvl, fid )} pathId={mf["m_Mesh.m_PathID"].AsLong}";
+		ext[k] = ext.GetValueOrDefault( k ) + 1;
+	}
+	Console.WriteLine( $"{levelName}: active MeshFilters with an unresolved external mesh: {ext.Values.Sum()}" );
+	foreach ( var (k, n) in ext.OrderByDescending( p => p.Value ) ) Console.WriteLine( $"  {n,5} x {k}" );
+}
+
+void GameObjects( string levelName, string pattern )
+{
+	var lvl = files.First( f => f.name == levelName );
+	var sg = BuildGraph( lvl );
+	var slots = LodSlots( lvl );
+	var rx = new System.Text.RegularExpressions.Regex( pattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase );
+	// PROBE_UNDER=<GameObject pathId>: only matches inside that subtree (itself included).
+	var under = long.TryParse( Environment.GetEnvironmentVariable( "PROBE_UNDER" ), out var u ) ? u : 0;
+	bool Inside( long g ) { if ( under == 0 ) return true; for ( var p = g; p != 0; p = sg.ParentGo.GetValueOrDefault( p ) ) if ( p == under ) return true; return false; }
+	var hits = sg.Name.Where( p => rx.IsMatch( p.Value ) && Inside( p.Key ) ).Select( p => p.Key ).ToList();
+	// Skip matches whose ancestor also matched; they print as children.
+	var hitSet = hits.ToHashSet();
+	bool AncestorHit( long g ) { for ( var p = sg.ParentGo.GetValueOrDefault( g ); p != 0; p = sg.ParentGo.GetValueOrDefault( p ) ) if ( hitSet.Contains( p ) ) return true; return false; }
+	var roots = hits.Where( h => !AncestorHit( h ) ).ToList();
+	Console.WriteLine( $"{levelName}: {hits.Count} GameObjects match /{pattern}/, {roots.Count} top-level" );
+	var printed = 0;
+	// PROBE_LIST=1: one line per top-level match (path, active), no detail. PROBE_MAX: how many to detail (25).
+	if ( Environment.GetEnvironmentVariable( "PROBE_LIST" ) == "1" )
+	{
+		foreach ( var r in roots.OrderBy( sg.PathOf ) ) Console.WriteLine( $"{(sg.ActiveInHierarchy( r ) ? "on " : "OFF")} {sg.PathOf( r )}  [go {r}]" );
+		return;
+	}
+	var max = int.TryParse( Environment.GetEnvironmentVariable( "PROBE_MAX" ), out var m ) ? m : 25;
+	foreach ( var r in roots.Take( max ) ) PrintGo( r, 0 );
+
+	void PrintGo( long go, int depth )
+	{
+		if ( printed++ > 400 ) return;
+		var ind = new string( ' ', depth * 2 );
+		Console.WriteLine( $"{ind}- {(depth == 0 ? sg.PathOf( go ) : sg.Name[go])}  [go {go}, self {(sg.Active[go] ? "on" : "OFF")}, inHierarchy {(sg.ActiveInHierarchy( go ) ? "on" : "OFF")}]" );
+		foreach ( var cpid in sg.Components.GetValueOrDefault( go, new() ) )
+		{
+			var info = lvl.file.GetAssetInfo( cpid );
+			if ( info == null ) continue;
+			var kind = (AssetClassID)info.TypeId;
+			if ( kind is AssetClassID.Transform or AssetClassID.RectTransform ) continue;
+			if ( kind == AssetClassID.MonoBehaviour )
+			{
+				var mb = am.GetBaseField( lvl, info );
+				var sc = am.GetExtAsset( lvl, mb["m_Script"] );
+				var cls = sc.baseField == null ? "?" : sc.baseField["m_ClassName"].AsString;
+				Console.WriteLine( $"{ind}    MonoBehaviour {cls}{(mb["m_Enabled"].AsBool ? "" : " (disabled)")}" );
+				continue;
+			}
+			var c = am.GetBaseField( lvl, info );
+			var line = $"{ind}    {kind}";
+			if ( !c["m_Enabled"].IsDummy ) line += c["m_Enabled"].AsBool ? " enabled" : " DISABLED";
+			if ( kind == AssetClassID.MeshFilter )
+			{
+				var me = am.GetExtAsset( lvl, c["m_Mesh"], true );
+				line += me.info == null ? $" mesh=UNRESOLVED(fileId={c["m_Mesh.m_FileID"].AsInt} -> {ExternalName( lvl, c["m_Mesh.m_FileID"].AsInt )}, pathId={c["m_Mesh.m_PathID"].AsLong})" : $" mesh='{AssetHelper.GetAssetNameFast( me.file.file, am.ClassDatabase, me.info )}' ({me.file.name}:{me.info.PathId})";
+			}
+			if ( kind == AssetClassID.SkinnedMeshRenderer )
+			{
+				var me = am.GetExtAsset( lvl, c["m_Mesh"], true );
+				line += me.info == null ? " mesh=none" : $" mesh='{AssetHelper.GetAssetNameFast( me.file.file, am.ClassDatabase, me.info )}'";
+			}
+			if ( kind == AssetClassID.MeshRenderer ) line += c["m_StaticBatchInfo"]["subMeshCount"].AsUInt > 0 ? $" staticBatch(first={c["m_StaticBatchInfo"]["firstSubMesh"].AsUInt}, n={c["m_StaticBatchInfo"]["subMeshCount"].AsUInt})" : "";
+			if ( slots.TryGetValue( cpid, out var s ) ) line += $" LOD{s.Lod} of group on '{sg.Name.GetValueOrDefault( s.Group )}'";
+			Console.WriteLine( line );
+			if ( !c["m_Materials.Array"].IsDummy )
+				foreach ( var mp in c["m_Materials.Array"].Children ) DescribeMaterial( lvl, mp, ind + "      " );
+		}
+		if ( depth < 3 )
+			foreach ( var ch in sg.ChildGos.GetValueOrDefault( go, new() ) ) PrintGo( ch, depth + 1 );
+		else if ( sg.ChildGos.TryGetValue( go, out var more ) && more.Count > 0 )
+			Console.WriteLine( $"{ind}  ({more.Count} more children)" );
+	}
+}
+
 byte[] ReadSide( string path, long offset, int size )
 {
 	if ( string.IsNullOrEmpty( path ) ) return [];
@@ -479,4 +643,31 @@ static float Component( byte[] b, int p, int f )
 		10 => BitConverter.ToUInt32( b, p ), 11 => BitConverter.ToInt32( b, p ),
 		_ => float.NaN
 	};
+}
+
+// Scene graph of one level file: names, active flags, parents, children, components. Built once per call.
+sealed class SceneGraph
+{
+	public Dictionary<long, string> Name = new();
+	public Dictionary<long, bool> Active = new();
+	public Dictionary<long, List<long>> Components = new();
+	public Dictionary<long, long> ParentGo = new();
+	public Dictionary<long, List<long>> ChildGos = new();
+	public Dictionary<long, bool> ActiveCache = new();
+
+	public bool ActiveInHierarchy( long go )
+	{
+		if ( ActiveCache.TryGetValue( go, out var a ) ) return a;
+		var self = Active.GetValueOrDefault( go, false );
+		if ( self && ParentGo.TryGetValue( go, out var p ) && p != 0 ) self = ActiveInHierarchy( p );
+		return ActiveCache[go] = self;
+	}
+
+	public string PathOf( long go )
+	{
+		var parts = new List<string>();
+		for ( var g = go; g != 0 && parts.Count < 12; g = ParentGo.GetValueOrDefault( g ) ) parts.Add( Name.GetValueOrDefault( g, "?" ) );
+		parts.Reverse();
+		return string.Join( "/", parts );
+	}
 }
