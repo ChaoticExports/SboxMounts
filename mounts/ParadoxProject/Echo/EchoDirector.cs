@@ -314,11 +314,15 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		var player = FindPlayer();
 		if ( player is not null && _timelineStart is { } start )
 		{
-			// Teleport the body and kill its momentum; facing is the eye angles (the root stays unrotated).
-			player.WorldPosition = start.Position;
-			if ( player.Body.IsValid() ) player.Body.Velocity = Vector3.Zero;
-			player.IsDucking = false;
-			player.EyeAngles = _startLook;
+			// Already in the spawn room (End Cycle pressed in the war room): stay put, as in the game. Otherwise teleport
+			// the body back and kill its momentum; facing is the eye angles (the root stays unrotated).
+			if ( SafeRoom is null || !InSafeRoom( player ) )
+			{
+				player.WorldPosition = start.Position;
+				if ( player.Body.IsValid() ) player.Body.Velocity = Vector3.Zero;
+				player.IsDucking = false;
+				player.EyeAngles = _startLook;
+			}
 
 			// The game's ResetForCycle: same loadout and health as when the timeline began.
 			if ( _playerSnapshot is not null )
@@ -703,7 +707,10 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		if ( root.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is not null ) return false;
 		var tags = root.Tags;
 		return tags.Has( "debris" ) || tags.Has( "effect" ) || tags.Has( "ragdoll" ) || tags.Has( "projectile" )
-			|| root.Components.Get<Gib>( FindMode.EverythingInSelfAndDescendants ) is not null;
+			|| root.Components.Get<Gib>( FindMode.EverythingInSelfAndDescendants ) is not null
+			// A gun lying loose (dropped by the player, an NPC or an echo, or spawned): held ones sit under their holder.
+			|| (root.Components.Get<BaseCombatWeapon>( FindMode.EverythingInSelfAndDescendants ) is not null
+				&& root.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants ) is null);
 	}
 
 	PlayerController FindPlayer() =>
