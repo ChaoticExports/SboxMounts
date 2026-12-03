@@ -52,6 +52,6 @@
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\tools\compile-shaders.ps1&quot; -Source &quot;$(MSBuildProjectDirectory)\..\..\engines\Unity\Shaders;$(MSBuildProjectDirectory)\Shaders&quot; -Engine &quot;$(SboxDir)&quot; -Mount &quot;$(MountFolderName)&quot; -OutDir &quot;$(SboxDir)\mounts\$(MountFolderName)\Assets\shaders&quot;" ContinueOnError="true">
       <Output TaskParameter="ExitCode" PropertyName="ShaderExitCode" />
     </Exec>
-    <Warning Condition="'$(ShaderExitCode)' != '0'" Text="Unity shaders failed to compile (exit $(ShaderExitCode)); materials fall back to complex.shader. See the ShaderCompiler output above." />
+    <Warning Condition="'$(ShaderExitCode)' != '0'" Text="Mount shaders failed to compile (exit $(ShaderExitCode)); materials fall back to complex.shader and there is no cel shading. See the ShaderCompiler output above." />
   </Target>
 </Project>

@@ -1,5 +1,6 @@
 using Sandbox;
 using Sandbox.Rendering;
+using SboxMounts.Unity;
 
 namespace SboxMounts.ParadoxProject;
 
@@ -8,7 +9,7 @@ namespace SboxMounts.ParadoxProject;
 /// Trial" on PC_Renderer, material CellShadeTrial_B) that bands the lit image, inks depth and normal edges and adds a
 /// rim, before transparents. This draws the port of it (Shaders/paradox_cellshade.shader) after the opaque pass with
 /// CellShadeTrial_B's settings. It sits in the level without a camera or volume, so it applies to every camera
-/// looking at that scene. <c>paradox_cellshade 0</c> turns it off to compare.
+/// looking at that scene (editor and thumbnail cameras too). <c>paradox_cellshade 0</c> turns it off to compare.
 /// </summary>
 public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 {
@@ -27,9 +28,21 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 		CelLog.Info( $"Paradox cel shading {(_enabled ? "on" : "off")}" );
 	}
 
-	/// <summary>Adds the pass to a built Paradox level.</summary>
-	public static void AddTo( GameObject root )
+	/// <summary>
+	/// Adds the pass to a built Paradox level, if the compiled shader is deployed in the mount's Assets\shaders.
+	/// Without that check a missing shader would still give a material (Material.FromShader never returns null) and
+	/// the blit would cover every camera with the error shader.
+	/// </summary>
+	public static void AddTo( GameObject root, UnityGameMount host )
 	{
+		_material = null;
+		_logged = false;
+		if ( !host.MountFileExists( $"Assets/{ShaderPath}_c" ) )
+		{
+			CelLog.Warning( $"The Paradox Project: {ShaderPath} isn't deployed (run tools/compile-shaders.ps1); no cel shading" );
+			return;
+		}
+
 		var go = root.Scene.CreateObject( true );
 		go.Name = "Cel Shading";
 		go.Parent = root;
@@ -41,15 +54,12 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 		if ( !_enabled ) return;
 
 		_material ??= Material.FromShader( ShaderPath );
+		if ( _material is null ) return;
 		if ( !_logged )
 		{
 			_logged = true;
-			if ( _material is null || _material.Shader is null || _material.Shader.IsError )
-				CelLog.Warning( $"The Paradox Project: {ShaderPath} didn't load; no cel shading" );
-			else
-				CelLog.Info( $"The Paradox Project: cel shading pass running ({ShaderPath})" );
+			CelLog.Info( $"The Paradox Project: cel shading pass running ({ShaderPath})" );
 		}
-		if ( _material is null ) return;
 
 		// CellShadeTrial_B.mat. Distances are Unity metres converted to inches.
 		Attributes.Set( "BandStops", 0.6f );

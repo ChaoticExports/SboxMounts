@@ -43,6 +43,8 @@ Get-ChildItem (Join-Path $Engine 'addons') -Directory | ForEach-Object {
 
 $shaders = foreach ( $dir in $sources ) { Get-ChildItem $dir -Filter *.shader }
 if ( -not $shaders ) { throw "no .shader files in $Source" }
+$dupes = $shaders | Group-Object Name | Where-Object Count -gt 1
+if ( $dupes ) { throw "same shader name in more than one -Source folder: $(($dupes | ForEach-Object Name) -join ', ')" }
 $inputs = foreach ( $s in $shaders )
 {
 	Copy-Item $s.FullName $work -Force
