@@ -39,11 +39,11 @@ When Dylan reports something missing or wrong in game, probe before guessing: ad
 Exit check: the probe output names the object or field behind the bug before any fix is written.
 
 ## Gameplay in a mount
-A mount can ship gameplay components and ConCmds; the game's own scripts don't come across, so rebuild the systems Dylan cares about from his source (only for games whose code he owns). Details: `knowledge/sbox-mount-api.md` (gameplay section).
+A mount can ship gameplay components and ConCmds; the game's own scripts don't come across, so rebuild the systems Dylan cares about from his source (only for games whose code he owns). Details: `knowledge/sbox-gameplay-in-mounts.md`.
 - Implement `Sandbox.Internal.IUpdateSubscriber` on any component that needs OnUpdate.
-- Pick keys that s&box and the editor don't already use (see knowledge).
+- Pick keys that s&box and the editor don't already use (see `knowledge/sbox-gameplay-in-mounts.md`).
 - Log every state change through a named `Sandbox.Diagnostics.Logger`, so a playtest can be read from `<sbox>\logs\`.
-- Use the engine's weapon, inventory and prop APIs instead of faking them (see knowledge).
+- Use the engine's weapon, inventory and prop APIs instead of faking them (see `knowledge/sbox-gameplay-in-mounts.md`).
 - Give Dylan a short checklist per playtest, and fix everything reported in one build.
 Exit check: the s&box log shows the component's first-update line, and each playtest item has a log line that proves it ran.
 
