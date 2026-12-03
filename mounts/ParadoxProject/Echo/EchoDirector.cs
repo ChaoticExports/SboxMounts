@@ -46,6 +46,8 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	float _nextPropScan;
 	string? _lastWeapon;
 	bool _hadWeapon;
+	EchoWeaponHook? _hook;
+	BaseInventoryComponent? _playerInventory;
 	const string RemovableTag = "removable"; // what the Sandbox spawners tag player-spawned props with
 
 	/// <summary>
@@ -74,6 +76,13 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		{
 			_lastPlayer = player;
 			EchoLog.Info( player is null ? "Echo director: no local player" : $"Echo director: taping player '{player.GameObject.Name}'" );
+			if ( player is not null )
+			{
+				_hook = player.GameObject.Components.GetOrCreate<EchoWeaponHook>();
+				_hook.Director = this;
+				_playerInventory = player.GameObject.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants )
+					?? player.GameObject.Root.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants );
+			}
 		}
 		if ( player is null )
 		{
@@ -89,8 +98,6 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			BeginCycle();
 		}
 
-		var hook = player.GameObject.Components.GetOrCreate<EchoWeaponHook>();
-		hook.Director = this;
 
 		if ( Input.Keyboard.Pressed( EndCycleKey ) ) EndCycle();
 		else if ( Input.Keyboard.Pressed( CollapseKey ) ) Collapse();
@@ -199,6 +206,7 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 
 	protected override void OnDestroy()
 	{
+		if ( _hook.IsValid() ) _hook!.Destroy();
 		foreach ( var echo in _echoes )
 			if ( echo.IsValid() ) echo.GameObject.Destroy();
 		_echoes.Clear();
@@ -212,9 +220,9 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 
 	/// <summary>Called by <see cref="EchoWeaponHook"/> when the player's weapon fires.</summary>
 	internal void TapeShot( bool secondary, Ray aim ) =>
-		AddAction( new EchoTape.Action( Clock, secondary ? EchoTape.ActionKind.Secondary : EchoTape.ActionKind.Primary, Aim: aim ) );
+		AddAction( new EchoTape.TapedAction( Clock, secondary ? EchoTape.ActionKind.Secondary : EchoTape.ActionKind.Primary, Aim: aim ) );
 
-	void AddAction( EchoTape.Action action )
+	void AddAction( EchoTape.TapedAction action )
 	{
 		if ( _recording is null ) return;
 		// Keep the list in time order even if an event lands mid-frame.
@@ -226,16 +234,15 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	/// <summary>Tape weapon switches by watching what the player holds (the first frame tapes what they start with).</summary>
 	void TapeWeapon( PlayerController player )
 	{
-		var inventory = player.GameObject.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants )
-			?? player.GameObject.Root.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants );
-		var active = inventory?.ActiveItem;
-		var source = active.IsValid() && active is BaseCombatWeapon ? EchoGhost.SourceOf( active.GameObject ) : null;
+		var active = _playerInventory.IsValid() ? _playerInventory!.ActiveItem : null;
+		// Tools count as empty hands: echoes don't carry them.
+		var source = active.IsValid() && active is BaseCombatWeapon w && !EchoGhost.IsTool( w ) ? EchoGhost.SourceOf( active.GameObject ) : null;
 		var holding = source is not null;
 
 		if ( holding && source != _lastWeapon )
-			AddAction( new EchoTape.Action( Clock, EchoTape.ActionKind.Equip, Prefab: source ) );
+			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Equip, Prefab: source ) );
 		else if ( !holding && _hadWeapon )
-			AddAction( new EchoTape.Action( Clock, EchoTape.ActionKind.Holster ) );
+			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Holster ) );
 
 		_lastWeapon = source;
 		_hadWeapon = holding;
@@ -255,7 +262,7 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			if ( !_knownProps.Add( go ) ) continue;
 			var template = Template( go );
 			if ( template is null ) continue;
-			AddAction( new EchoTape.Action( Clock, EchoTape.ActionKind.Spawn, Template: template, At: go.WorldTransform ) );
+			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Spawn, Template: template, At: go.WorldTransform ) );
 			EchoLog.Info( $"Taped spawn of '{go.Name}' at {Clock:0.0}s" );
 		}
 	}
@@ -294,7 +301,8 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			go.Parent = null;
 			go.WorldTransform = at;
 			go.Enabled = true;
-			try { go.NetworkSpawn(); } catch { /* single player: a local object is fine */ }
+			try { go.NetworkSpawn(); }
+			catch ( Exception e ) { EchoLog.Trace( $"'{go.Name}' stays local (NetworkSpawn: {e.Message})" ); }
 			return go;
 		}
 		catch ( Exception e ) { EchoLog.Warning( $"Couldn't re-create '{template.Name}': {e.Message}" ); return null; }

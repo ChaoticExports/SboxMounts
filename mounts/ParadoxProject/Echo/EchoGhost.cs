@@ -7,7 +7,7 @@ namespace SboxMounts.ParadoxProject.Echo;
 /// An echo: a deterministic replay of one recorded cycle (no AI), like the Paradox EchoActor.
 /// Wears the player's own body and clothing, walks the taped movement, and redoes the taped weapon actions with real
 /// weapons: it holds them (as a <see cref="BaseCombatWeapon.IHolder"/> with its own inventory) and fires them along
-/// the taped aim, so its shots hit and do damage.
+/// the taped aim, so its shots hit and do damage. Weapons are picked up host-side (single player is the host).
 /// </summary>
 public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 {
@@ -55,6 +55,20 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 		_anim.Target = _body;
 
 		_inventory = AddComponent<BaseInventoryComponent>();
+		// Left on automatic pumping, the inventory would run the active weapon's OnControl, which reads the real
+		// player's input: every click would fire the echo's gun too. The echo only fires what the tape says.
+		_inventory.ManualPumping = true;
+	}
+
+	/// <summary>
+	/// Sandbox tools (toolgun, physgun, camera...) assume a player owner (undo, screen, grab state), so echoes don't
+	/// carry them; a toolgun spawn still comes back through the taped Spawn action.
+	/// </summary>
+	internal static bool IsTool( BaseCombatWeapon weapon )
+	{
+		var name = weapon.GetType().Name;
+		return name.Contains( "Toolgun", StringComparison.OrdinalIgnoreCase ) || name.Contains( "Physgun", StringComparison.OrdinalIgnoreCase )
+			|| name is "CameraWeapon" or "ScreenWeapon";
 	}
 
 	SkinnedModelRenderer BaseCombatWeapon.IHolder.Renderer => _body;
@@ -94,7 +108,7 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 		}
 	}
 
-	void Redo( EchoTape.Action action )
+	void Redo( EchoTape.TapedAction action )
 	{
 		switch ( action.Kind )
 		{
@@ -116,6 +130,7 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 
 					// The tape already paced the shots and the echo's ammo is endless: top up, clear the cooldown, fire.
 					if ( primary && weapon.UsesPrimaryClip ) weapon.Clip1 = Math.Max( weapon.Clip1, weapon.ClipMaxSize );
+					if ( !primary && weapon.UsesSecondaryClip ) weapon.Clip2 = Math.Max( weapon.Clip2, weapon.SecondaryClipSize );
 					if ( weapon.PrimaryAmmoType is { } a1 ) _inventory.SetAmmo( a1, 9999 );
 					if ( weapon.SecondaryAmmoType is { } a2 ) _inventory.SetAmmo( a2, 9999 );
 					if ( primary ) weapon.SetNextPrimaryFire( 0 ); else weapon.SetNextSecondaryFire( 0 );

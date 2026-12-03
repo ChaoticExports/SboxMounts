@@ -13,8 +13,11 @@ public sealed class EchoWeaponHook : Component, BaseCombatWeapon.IEvents
 	void BaseCombatWeapon.IEvents.OnWeaponEvent( BaseCombatWeapon weapon, string name )
 	{
 		if ( !Director.IsValid() || !string.Equals( name, WeaponEvents.Attack, StringComparison.OrdinalIgnoreCase ) ) return;
+		// Only the gun in hand: a weapon just put away can still post. Tools aren't replayed (see EchoGhost.IsTool).
+		if ( !weapon.IsValid() || !weapon.IsActive || EchoGhost.IsTool( weapon ) ) return;
 
-		// The event doesn't say which trigger: attack2 alone is the secondary.
+		// The event doesn't say which trigger. Attack2 held alone is the secondary; anything else counts as primary,
+		// which is right for every Sandbox gun (secondary is aim or alt-fire on attack2).
 		var secondary = Input.Down( "attack2" ) && !Input.Down( "attack1" );
 		Director!.TapeShot( secondary, weapon.AimRay );
 	}
