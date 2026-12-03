@@ -250,6 +250,9 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 			{
 				var l = am.GetBaseField( inst, info );
 				if ( !l["m_Enabled"].AsBool ) continue;
+				// Baked-only lights (m_Lightmapping 2) only lit Unity's lightmaps; as realtime lights they'd over-light.
+				var lightmapping = l["m_Lightmapping"];
+				if ( !lightmapping.IsDummy && lightmapping.AsInt == 2 ) continue;
 				var goId = l["m_GameObject.m_PathID"].AsLong;
 				var (world, active) = WorldOfGo( goId );
 				if ( !active ) continue;
