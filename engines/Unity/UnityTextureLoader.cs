@@ -70,12 +70,14 @@ public static class UnityTextures
 				throw new NotSupportedException( $"{name}: Unity texture format {unityFormat} isn't supported yet" );
 		}
 
-		// Unity stores the full mip chain largest-first, same layout s&box expects. If the sizes don't match, keep mip 0 only.
+		// Unity stores the mip chain largest-first; s&box wants it smallest-first (the engine's own DDS loader
+		// reverses DDS chains the same way). Passing Unity's order through gave scrambled, grey-looking atlases.
+		// If the sizes don't match, keep mip 0 only.
 		var full = MipChainSize( width, height, mipCount, format );
 		var top = MipChainSize( width, height, 1, format );
 		var builder = Texture.Create( width, height, format ).WithName( name );
-		if ( data.Length >= full && full > 0 )
-			builder = builder.WithMips( mipCount ).WithData( data, full );
+		if ( mipCount > 1 && data.Length >= full && full > 0 )
+			builder = builder.WithData( ReverseMips( data, width, height, mipCount, format ), full ).WithMips( mipCount );
 		else if ( data.Length >= top )
 			builder = builder.WithData( data, top );
 		else
@@ -83,7 +85,21 @@ public static class UnityTextures
 
 		// Bytes go up untouched. Unity stores row 0 = bottom and samples v=0 there; s&box samples v=0 at row 0 too,
 		// so pass-through data needs pass-through UVs (no V flip in the mesh loader).
-		return builder.Finish();
+		return builder.WithStaticUsage().Finish();
+	}
+
+	/// <summary>Largest-first mip chain (Unity, DDS) to smallest-first (s&box).</summary>
+	static byte[] ReverseMips( byte[] data, int width, int height, int mips, ImageFormat format )
+	{
+		var total = MipChainSize( width, height, mips, format );
+		var result = new byte[total];
+		for ( int m = 0, src = 0; m < mips; m++ )
+		{
+			var size = MipChainSize( Math.Max( 1, width >> m ), Math.Max( 1, height >> m ), 1, format );
+			Buffer.BlockCopy( data, src, result, total - (src + size), size );
+			src += size;
+		}
+		return result;
 	}
 
 	static int MipChainSize( int w, int h, int mips, ImageFormat format )

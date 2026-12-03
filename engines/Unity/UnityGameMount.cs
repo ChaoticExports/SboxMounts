@@ -35,6 +35,7 @@ public abstract class UnityGameMount : BaseGameMount
 
 	/// <summary>Lets loaders and helpers log through this mount's own (protected) logger.</summary>
 	internal void Warning( string message ) => Log.Warning( message );
+	internal void Info( string message ) => Log.Info( message );
 
 	/// <summary>Per-mount caches, cleared in Shutdown. Textures: guarded by Gate. Materials: main thread only.</summary>
 	internal readonly Dictionary<(string File, long PathId), Texture?> TextureCache = new();
@@ -107,13 +108,13 @@ public abstract class UnityGameMount : BaseGameMount
 		_am = am;
 
 		// Pass 1: mesh names, so render meshes can find the game's own collision meshes (e.g. SM_Wep_Pistol_01_Convex).
-		var meshInfos = new List<(AssetsFileInstance Inst, long PathId, string Name)>();
+		var meshInfos = new List<(AssetsFileInstance Inst, long PathId, string Name, long Bytes)>();
 		foreach ( var inst in loaded )
 		{
 			try
 			{
 				foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.Mesh ) )
-					meshInfos.Add( (inst, info.PathId, AssetHelper.GetAssetNameFast( inst.file, am.ClassDatabase, info ) ?? "") );
+					meshInfos.Add( (inst, info.PathId, AssetHelper.GetAssetNameFast( inst.file, am.ClassDatabase, info ) ?? "", info.ByteSize) );
 			}
 			catch ( Exception e )
 			{
@@ -130,7 +131,7 @@ public abstract class UnityGameMount : BaseGameMount
 		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		foreach ( var m in meshInfos )
 		{
-			var category = UnityCategories.ForMesh( m.Name );
+			var category = UnityCategories.ForMesh( m.Name, m.Bytes );
 			var path = UniquePath( used, $"models/{category.Folder}/{Clean( m.Name )}", ".vmdl", m.PathId );
 			collisionMeshes.TryGetValue( m.Name, out var collision );
 			var loader = new UnityMeshLoader( m.Inst.name, m.PathId, collision.File, collision.PathId, category.StaticCollision );

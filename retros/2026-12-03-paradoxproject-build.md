@@ -39,3 +39,7 @@ Dylan spawns props in Sandbox (mounts tab → The Paradox Project). Fix loader b
 - One convex hull per model; large or concave props need better collision later. (Update, PR #3: game `*_Convex` meshes are used when present, buildings/environment get static mesh collision, flat meshes a thin box.)
 - Lesson: `Material.Create`/`Material.Load` assert the main thread; hop with `await GameTask.MainThread()` (tw3 does the same).
 - Lesson: Unity texture bytes + UVs pass straight through to s&box; only exporters that flip pixel rows need a V flip.
+
+## Tuning guesses to revisit (PR #4)
+- Hidden from the spawn menu with no opt-in: `HoloChunk_*`, `Combined Mesh*`, `COL_*`, and inline meshes over 2 MB (`UnityCategories.MaxListedMeshBytes`). Picked from one probe of the Paradox "other" folder; tune per game.
+- Hull input is stride-subsampled to 4,096 points, which can shave extremes slightly.

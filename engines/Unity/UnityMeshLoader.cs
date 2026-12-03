@@ -130,6 +130,14 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 
 		void HullOrBox( List<Vector3> points )
 		{
+			// Hull cooking is O(n log n) but huge inputs (100k+ points) stall the main thread: subsample.
+			const int MaxHullPoints = 4096;
+			if ( points.Count > MaxHullPoints )
+			{
+				var step = (points.Count + MaxHullPoints - 1) / MaxHullPoints;
+				points = points.Where( ( _, i ) => i % step == 0 ).ToList();
+			}
+
 			var bounds = BBox.FromPoints( points );
 			var size = bounds.Size;
 			if ( Math.Min( size.x, Math.Min( size.y, size.z ) ) > MinHullThickness )
@@ -158,7 +166,11 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 
 		if ( !staticMesh )
 			builder.WithMass( 20 );
-		return builder.Create();
+		var model = builder.Create();
+		// Only report models that should have physics but don't (diagnosing "no collision" reports).
+		if ( (model.Physics?.Parts?.Count ?? 0) == 0 && (collisionData is not null || staticMesh || collisionVerts.Count >= 4) )
+			Host.Warning( $"{Path}: collision was added but the model has no physics parts (bounds {model.Bounds.Size})" );
+		return model;
 	}
 }
 

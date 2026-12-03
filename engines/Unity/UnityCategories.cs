@@ -27,9 +27,19 @@ public static partial class UnityCategories
 		return m.Success ? m.Groups["base"].Value : null;
 	}
 
-	public static Category ForMesh( string name )
+	/// <summary>Inline meshes bigger than this (~50k vertices) are hidden: thumbnailing them froze the spawn menu.</summary>
+	public const long MaxListedMeshBytes = 2_000_000;
+
+	/// <param name="name">Mesh name.</param>
+	/// <param name="serializedBytes">Size of the Mesh object in its serialized file (inline vertex data counts; streamed doesn't).</param>
+	public static Category ForMesh( string name, long serializedBytes = 0 )
 	{
 		var n = name.ToUpperInvariant();
+
+		// Baked scene chunks, point clouds and combined static batches: level pieces, not spawnable props.
+		if ( n.StartsWith( "HOLOCHUNK_" ) || n.StartsWith( "COMBINED MESH" ) || n.StartsWith( "COL_" ) )
+			return new( "parts/level", true, false );
+		if ( serializedBytes > MaxListedMeshBytes ) return new( "parts/large", true, false );
 
 		if ( CollisionBaseName( name ) is not null ) return new( "parts/collision", true, false );
 		if ( LowerLod().IsMatch( name ) ) return new( "parts/lod", true, false );
