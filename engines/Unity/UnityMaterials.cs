@@ -13,7 +13,7 @@ public static class UnityMaterials
 {
 	// Standard/URP/HDRP names first, then Synty POLYGON ("Synty/Generic_*": _Albedo_Map) and Sidekick
 	// ("Sidekick_ShaderGraph": _ColorMap, a small palette texture the UVs index into).
-	static readonly string[] ColorTextures = ["_BaseMap", "_MainTex", "_BaseColorMap", "_Albedo", "_MainTexture", "_Albedo_Map", "_ColorMap", "_Base_Texture"];
+	static readonly string[] ColorTextures = ["_BaseMap", "_MainTex", "_BaseColorMap", "_Albedo", "_MainTexture", "_Albedo_Map", "_ColorMap", "_Base_Texture", "_Texture_Map"];
 	static readonly string[] NormalTextures = ["_BumpMap", "_NormalMap", "_Normal", "_Normal_Map"];
 	static readonly string[] Tints = ["_BaseColor", "_Color", "_MainColor"];
 

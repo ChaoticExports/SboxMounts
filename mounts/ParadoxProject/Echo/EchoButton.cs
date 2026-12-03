@@ -17,6 +17,7 @@ public sealed class EchoButton : Component, Component.IPressable
 	bool IPressable.Press( IPressable.Event e )
 	{
 		var director = Director;
+		EchoDirector.EchoLog.Info( $"{GameObject.Name} pressed ({Action}), director {(director is null ? "missing" : "found")}" );
 		if ( director is null ) return false;
 		if ( Action == Kind.EndCycle ) director.EndCycle(); else director.Collapse();
 		return true;

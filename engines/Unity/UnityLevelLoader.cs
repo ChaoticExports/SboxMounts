@@ -220,12 +220,41 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 
 		string NameOf( long goId ) => gameObjects.TryGetValue( goId, out var g ) ? g.Name : $"object {goId}";
 
+		// LODGroups: Unity shows one LOD at a time; we only place LOD0 (drawing all of them z-fights).
+		var lowerLods = new HashSet<long>();
+		var lod0 = new HashSet<long>();
+		foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.LODGroup ) )
+		{
+			try
+			{
+				var g = am.GetBaseField( inst, info );
+				var level = 0;
+				foreach ( var lod in g["m_LODs.Array"].Children )
+				{
+					foreach ( var r in lod["renderers.Array"].Children )
+					{
+						var ptr = r["renderer"];
+						if ( ptr["m_FileID"].AsInt != 0 ) continue;
+						(level == 0 ? lod0 : lowerLods).Add( ptr["m_PathID"].AsLong );
+					}
+					level++;
+				}
+			}
+			catch ( Exception e )
+			{
+				Host.Warning( $"{_title}: LODGroup {info.PathId} skipped: {e.Message}" );
+			}
+		}
+		lowerLods.ExceptWith( lod0 );
+		Host.Info( $"{_title}: {lowerLods.Count} lower-LOD renderers skipped" );
+
 		// Renderers, deduplicated by (mesh, materials, batch slice) so repeated props share one model.
 		var childByKey = new Dictionary<string, string>();
 		foreach ( var info in inst.file.GetAssetsOfType( AssetClassID.MeshRenderer ) )
 		{
 			try
 			{
+				if ( lowerLods.Contains( info.PathId ) ) continue;
 				var r = am.GetBaseField( inst, info );
 				if ( !r["m_Enabled"].AsBool ) continue;
 				var goId = r["m_GameObject.m_PathID"].AsLong;
