@@ -10,9 +10,15 @@ using AssetsTools.NET.Extra;
 //       Build scene list, renderer/static-batch counts, lights by type and "spawn" GameObjects of one scene file.
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> go <regex> [level0]
 //       GameObjects whose name matches: active-in-hierarchy, path, components, and for renderers enabled state,
-//       static batching, LODGroup slot and materials (shader, texture properties, formats). Children to depth 3.
+//       static batching, LODGroup slot and materials (shader, texture properties, formats). Children to depth 3
+//       (PROBE_DEPTH), PROBE_MAX top-level matches (25), PROBE_UNDER=<pathId> subtree only, PROBE_LIST=1 paths only.
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> colliders [level0]
 //       Collider counts per type: active+enabled, triggers, and solid ones with / without a MeshRenderer on the same GameObject.
+//   dotnet run --project tools/UnityProbe -- <Game_Data dir> mats <regex> [level0]
+//       Distinct materials on renderers whose GameObject or material name matches: shader, render queue, tags,
+//       surface/blend/alpha floats, base colour with alpha, main texture scale/offset. PROBE_MAX limits (15).
+//   dotnet run --project tools/UnityProbe -- <Game_Data dir> tiling
+//       How many materials have a texture env with m_Scale != (1,1) or m_Offset != (0,0), with examples.
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> lods [level0]
 //       LODGroup count, and how many renderers sit in LOD0 vs LOD1+ slots (active+enabled).
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> mipcheck <file> <pathId> <outDir>
@@ -65,6 +71,8 @@ switch ( mode )
 	case "go": GameObjects( args.Length > 3 ? args[3] : "level0", args[2] ); break;
 	case "lods": Lods( args.Length > 2 ? args[2] : "level0" ); break;
 	case "colliders": Colliders( args.Length > 2 ? args[2] : "level0" ); break;
+	case "mats": Mats( args[2], args.Length > 3 ? args[3] : "level0" ); break;
+	case "tiling": Tiling(); break;
 	default: Console.WriteLine( $"unknown mode {mode}" ); return 1;
 }
 return 0;
@@ -575,6 +583,91 @@ void Colliders( string levelName )
 	}
 }
 
+string ShaderName( AssetsFileInstance file, AssetTypeValueField mat )
+{
+	var sh = am.GetExtAsset( file, mat["m_Shader"] );
+	return sh.baseField == null ? "?" : !sh.baseField["m_ParsedForm"].IsDummy ? sh.baseField["m_ParsedForm"]["m_Name"].AsString : sh.baseField["m_Name"].AsString;
+}
+
+void Mats( string pattern, string levelName )
+{
+	var lvl = files.First( f => f.name == levelName );
+	var sg = BuildGraph( lvl );
+	var rx = new System.Text.RegularExpressions.Regex( pattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase );
+	var max = int.TryParse( Environment.GetEnvironmentVariable( "PROBE_MAX" ), out var m ) ? m : 15;
+	var seen = new Dictionary<(string, long), (AssetsFileInstance File, AssetTypeValueField Mat, List<string> Users)>();
+	foreach ( var type in new[] { AssetClassID.MeshRenderer, AssetClassID.SkinnedMeshRenderer } )
+		foreach ( var i in lvl.file.GetAssetsOfType( type ) )
+		{
+			var r = am.GetBaseField( lvl, i );
+			var go = r["m_GameObject.m_PathID"].AsLong;
+			if ( !r["m_Enabled"].AsBool || !sg.ActiveInHierarchy( go ) ) continue;
+			foreach ( var mp in r["m_Materials.Array"].Children )
+			{
+				var me = am.GetExtAsset( lvl, mp );
+				if ( me.baseField == null ) continue;
+				var mname = me.baseField["m_Name"].AsString;
+				var gname = sg.Name.GetValueOrDefault( go, "" );
+				if ( !rx.IsMatch( mname ) && !rx.IsMatch( gname ) ) continue;
+				var key = (me.file.name, me.info.PathId);
+				if ( !seen.TryGetValue( key, out var s ) ) seen[key] = s = (me.file, me.baseField, new());
+				s.Users.Add( gname );
+			}
+		}
+	Console.WriteLine( $"{levelName}: {seen.Count} distinct materials on active renderers matching /{pattern}/ (showing {Math.Min( max, seen.Count )})" );
+	foreach ( var (key, s) in seen.OrderByDescending( p => p.Value.Users.Count ).Take( max ) )
+	{
+		var mat = s.Mat;
+		var props = mat["m_SavedProperties"];
+		var floats = props["m_Floats.Array"].Children.ToDictionary( c => c["first"].AsString, c => c["second"].AsFloat );
+		var colors = props["m_Colors.Array"].Children.ToDictionary( c => c["first"].AsString, c => c["second"] );
+		string F( string n ) => floats.TryGetValue( n, out var v ) ? $"{n}={v:0.###}" : null;
+		string C( string n ) => colors.TryGetValue( n, out var c ) ? $"{n}=({c["r"].AsFloat:0.##},{c["g"].AsFloat:0.##},{c["b"].AsFloat:0.##},a {c["a"].AsFloat:0.##})" : null;
+		var tags = mat["m_StringTagMap.Array"].IsDummy ? "" : string.Join( ", ", mat["m_StringTagMap.Array"].Children.Select( c => $"{c["first"].AsString}={c["second"].AsString}" ) );
+		Console.WriteLine( $"- '{mat["m_Name"].AsString}' ({key.Item1}:{key.Item2}) shader='{ShaderName( s.File, mat )}' queue={mat["m_CustomRenderQueue"].AsInt} tags=[{tags}] used by {s.Users.Count} (e.g. {string.Join( ", ", s.Users.Distinct().Take( 3 ) )})" );
+		Console.WriteLine( "    " + string.Join( "  ", new[] { "_Surface", "_Blend", "_Mode", "_AlphaClip", "_Cutoff", "_Smoothness", "_Glossiness", "_Metallic", "_SrcBlend", "_DstBlend", "_ZWrite" }.Select( F ).Where( x => x != null ) ) );
+		Console.WriteLine( "    " + string.Join( "  ", new[] { "_BaseColor", "_Color" }.Select( C ).Where( x => x != null ) ) );
+		foreach ( var tex in props["m_TexEnvs.Array"].Children )
+		{
+			var tp = tex["second"]["m_Texture"];
+			if ( tp["m_PathID"].AsLong == 0 ) continue;
+			var te = am.GetExtAsset( s.File, tp );
+			var sc = tex["second"]["m_Scale"]; var of = tex["second"]["m_Offset"];
+			Console.WriteLine( $"    {tex["first"].AsString}: '{te.baseField?["m_Name"].AsString ?? "?"}' scale=({sc["x"].AsFloat:0.###},{sc["y"].AsFloat:0.###}) offset=({of["x"].AsFloat:0.###},{of["y"].AsFloat:0.###})" );
+		}
+	}
+}
+
+void Tiling()
+{
+	int mats = 0, tiled = 0;
+	var examples = new List<string>();
+	var byProp = new Dictionary<string, int>();
+	foreach ( var f in files )
+		foreach ( var i in f.file.GetAssetsOfType( AssetClassID.Material ) )
+		{
+			mats++;
+			var mat = am.GetBaseField( f, i );
+			var any = false;
+			foreach ( var tex in mat["m_SavedProperties"]["m_TexEnvs.Array"].Children )
+			{
+				var sc = tex["second"]["m_Scale"]; var of = tex["second"]["m_Offset"];
+				var hasTex = tex["second"]["m_Texture.m_PathID"].AsLong != 0;
+				if ( sc["x"].AsFloat == 1 && sc["y"].AsFloat == 1 && of["x"].AsFloat == 0 && of["y"].AsFloat == 0 ) continue;
+				if ( !hasTex ) continue;
+				any = true;
+				var p = tex["first"].AsString;
+				byProp[p] = byProp.GetValueOrDefault( p ) + 1;
+				if ( examples.Count < 5 && !examples.Any( e => e.StartsWith( mat["m_Name"].AsString + " " ) ) )
+					examples.Add( $"{mat["m_Name"].AsString} {p} scale=({sc["x"].AsFloat:0.###},{sc["y"].AsFloat:0.###}) offset=({of["x"].AsFloat:0.###},{of["y"].AsFloat:0.###}) shader='{ShaderName( f, mat )}'" );
+			}
+			if ( any ) tiled++;
+		}
+	Console.WriteLine( $"Materials: {mats}; with a textured env whose m_Scale != (1,1) or m_Offset != (0,0): {tiled}" );
+	Console.WriteLine( "  by property: " + string.Join( ", ", byProp.OrderByDescending( p => p.Value ).Take( 12 ).Select( p => $"{p.Key}={p.Value}" ) ) );
+	foreach ( var e in examples ) Console.WriteLine( "  e.g. " + e );
+}
+
 void GameObjects( string levelName, string pattern )
 {
 	var lvl = files.First( f => f.name == levelName );
@@ -638,7 +731,7 @@ void GameObjects( string levelName, string pattern )
 			if ( !c["m_Materials.Array"].IsDummy )
 				foreach ( var mp in c["m_Materials.Array"].Children ) DescribeMaterial( lvl, mp, ind + "      " );
 		}
-		if ( depth < 3 )
+		if ( depth < (int.TryParse( Environment.GetEnvironmentVariable( "PROBE_DEPTH" ), out var md ) ? md : 3) )
 			foreach ( var ch in sg.ChildGos.GetValueOrDefault( go, new() ) ) PrintGo( ch, depth + 1 );
 		else if ( sg.ChildGos.TryGetValue( go, out var more ) && more.Count > 0 )
 			Console.WriteLine( $"{ind}  ({more.Count} more children)" );
