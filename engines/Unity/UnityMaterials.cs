@@ -11,8 +11,10 @@ namespace SboxMounts.Unity;
 /// </summary>
 public static class UnityMaterials
 {
-	static readonly string[] ColorTextures = ["_BaseMap", "_MainTex", "_BaseColorMap", "_Albedo", "_MainTexture"];
-	static readonly string[] NormalTextures = ["_BumpMap", "_NormalMap", "_Normal"];
+	// Standard/URP/HDRP names first, then Synty POLYGON ("Synty/Generic_*": _Albedo_Map) and Sidekick
+	// ("Sidekick_ShaderGraph": _ColorMap, a small palette texture the UVs index into).
+	static readonly string[] ColorTextures = ["_BaseMap", "_MainTex", "_BaseColorMap", "_Albedo", "_MainTexture", "_Albedo_Map", "_ColorMap", "_Base_Texture"];
+	static readonly string[] NormalTextures = ["_BumpMap", "_NormalMap", "_Normal", "_Normal_Map"];
 	static readonly string[] Tints = ["_BaseColor", "_Color", "_MainColor"];
 
 	sealed record Props( string Name, Texture? Color, Texture? Normal, Color Tint, float Roughness, float Metalness );
@@ -24,6 +26,9 @@ public static class UnityMaterials
 	public static async Task<Material?> LoadAsync( UnityGameMount host, AssetPPtr ptr )
 	{
 		var key = ((ptr.FilePath ?? "").ToLowerInvariant(), ptr.PathId);
+
+		// Already on the main thread and built: skip re-reading the properties.
+		if ( ThreadSafe.IsMainThread && host.MaterialCache.TryGetValue( key, out var early ) ) return early;
 
 		Props? props;
 		lock ( host.Gate )
