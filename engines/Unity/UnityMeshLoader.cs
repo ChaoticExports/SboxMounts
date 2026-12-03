@@ -130,6 +130,14 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 
 		void HullOrBox( List<Vector3> points )
 		{
+			// Hull cooking is O(n log n) but huge inputs (100k+ points) stall the main thread: subsample.
+			const int MaxHullPoints = 4096;
+			if ( points.Count > MaxHullPoints )
+			{
+				var step = (points.Count + MaxHullPoints - 1) / MaxHullPoints;
+				points = points.Where( ( _, i ) => i % step == 0 ).ToList();
+			}
+
 			var bounds = BBox.FromPoints( points );
 			var size = bounds.Size;
 			if ( Math.Min( size.x, Math.Min( size.y, size.z ) ) > MinHullThickness )
@@ -158,7 +166,12 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 
 		if ( !staticMesh )
 			builder.WithMass( 20 );
-		return builder.Create();
+		var model = builder.Create();
+		// One line per loaded model so a spawn test shows whether physics made it onto the model.
+		var parts = model.Physics?.Parts?.Count ?? 0;
+		var shape = collisionData is not null ? "game collision mesh" : staticMesh ? "static mesh" : collisionVerts.Count >= 4 ? "hull/box" : "none";
+		Host.Info( $"{Path}: collision={shape}, physics parts={parts}, bounds={model.Bounds.Size}" );
+		return model;
 	}
 }
 
