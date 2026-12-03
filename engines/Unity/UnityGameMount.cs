@@ -33,6 +33,9 @@ public abstract class UnityGameMount : BaseGameMount
 
 	internal AssetsManager Assets => _am ?? throw new InvalidOperationException( $"{Title} is not mounted" );
 
+	/// <summary>Lets loaders and helpers log through this mount's own (protected) logger.</summary>
+	internal void Warning( string message ) => Log.Warning( message );
+
 	/// <summary>Mesh path id (per file) to the materials of the first MeshRenderer that draws it. Built on first use.</summary>
 	Dictionary<(string File, long PathId), List<AssetPPtr>>? _meshMaterials;
 
@@ -48,7 +51,7 @@ public abstract class UnityGameMount : BaseGameMount
 		IsInstalled = _fs is not null && _fs.DirectoryExists( DataFolder );
 	}
 
-	protected override async Task Mount( MountContext context )
+	protected override Task Mount( MountContext context )
 	{
 		var started = System.Diagnostics.Stopwatch.StartNew();
 		var fs = _fs!;
@@ -60,7 +63,7 @@ public abstract class UnityGameMount : BaseGameMount
 			if ( tpk is null )
 			{
 				Log.Error( "classdata.tpk is missing from the mount assembly; can't read stripped Unity type trees" );
-				return;
+				return Task.CompletedTask;
 			}
 			am.LoadClassPackage( tpk );
 		}
@@ -83,7 +86,7 @@ public abstract class UnityGameMount : BaseGameMount
 		if ( loaded.Count == 0 )
 		{
 			Log.Error( $"No Unity serialized files found under {DataFolder}" );
-			return;
+			return Task.CompletedTask;
 		}
 
 		am.LoadClassDatabaseFromPackage( loaded[0].file.Metadata.UnityVersion );
@@ -112,7 +115,7 @@ public abstract class UnityGameMount : BaseGameMount
 
 		IsMounted = true;
 		Log.Info( $"{Title}: {loaded.Count} files, {meshes} meshes, {textures} textures indexed in {started.ElapsedMilliseconds} ms" );
-		await Task.CompletedTask;
+		return Task.CompletedTask;
 	}
 
 	protected override void Shutdown()

@@ -1,4 +1,5 @@
 using AssetsTools.NET;
+using AssetsTools.NET.Extra;
 using Sandbox;
 
 namespace SboxMounts.Unity;
@@ -75,7 +76,7 @@ public static class UnityMaterials
 			}
 			catch ( Exception e )
 			{
-				Log.Warning( $"{host.Title}: texture {n} skipped: {e.Message}" );
+				host.Warning( $"{host.Title}: texture {n} skipped: {e.Message}" );
 			}
 		}
 		return null;
