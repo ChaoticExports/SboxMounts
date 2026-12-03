@@ -36,10 +36,39 @@ public abstract class UnityGameMount : BaseGameMount
 	/// <summary>Lets loaders and helpers log through this mount's own (protected) logger.</summary>
 	internal void Warning( string message ) => Log.Warning( message );
 	internal void Info( string message ) => Log.Info( message );
+	/// <summary>
+	/// True if the folder this mount was loaded from (<c>&lt;sbox&gt;\mounts\&lt;Mount&gt;</c>) holds the file. BaseGameMount's
+	/// ProjectFileSystem isn't public, so read it by reflection; failing that, find the folder that holds this mount's
+	/// DLL (<c>package.local.&lt;ident&gt;.dll</c>) under the s&box install.
+	/// </summary>
+	internal bool MountFileExists( string path )
+	{
+		try
+		{
+			var prop = typeof( BaseGameMount ).GetProperty( "ProjectFileSystem",
+				System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic );
+			if ( prop?.GetValue( this ) is BaseFileSystem fs && fs.FileExists( path ) ) return true;
+		}
+		catch ( Exception ) { }
+
+		try
+		{
+			var root = Path.GetDirectoryName( Environment.ProcessPath );
+			var mounts = root is null ? null : Path.Combine( root, "mounts" );
+			if ( mounts is null || !System.IO.Directory.Exists( mounts ) ) return false;
+			foreach ( var dir in System.IO.Directory.GetDirectories( mounts ) )
+				if ( System.IO.File.Exists( Path.Combine( dir, $"package.local.{Ident}.dll" ) ) && System.IO.File.Exists( Path.Combine( dir, path ) ) )
+					return true;
+		}
+		catch ( Exception ) { }
+		return false;
+	}
 
 	/// <summary>Per-mount caches, cleared in Shutdown. Textures: guarded by Gate. Materials: main thread only.</summary>
 	internal readonly Dictionary<(string File, long PathId), Texture?> TextureCache = new();
 	internal readonly Dictionary<(string File, long PathId), Material> MaterialCache = new();
+	/// <summary>Unity m_TextureFormat of each decoded Texture2D (12 = DXT5, DXT5nm for normal maps). Guarded by Gate.</summary>
+	internal readonly Dictionary<(string File, long PathId), int> TextureFormats = new();
 	/// <summary>Decoded static-batch "Combined Mesh" data, shared by all its slices. Guarded by Gate.</summary>
 	internal readonly Dictionary<(string File, long PathId), UnityMeshData> CombinedMeshCache = new();
 
@@ -224,13 +253,15 @@ public abstract class UnityGameMount : BaseGameMount
 			_resourceStreams.Clear();
 			_meshMaterials = null;
 			TextureCache.Clear();
+			TextureFormats.Clear();
 			CombinedMeshCache.Clear();
 		}
 		MaterialCache.Clear();
+		UnityMaterials.Reset();
 	}
 
 	/// <summary>Decode a Texture2D once per mount and share it between materials and direct spawns. Caller holds Gate.</summary>
-	internal Texture? GetTexture( AssetsFileInstance inst, long pathId, bool normalMap = false )
+	internal Texture? GetTexture( AssetsFileInstance inst, long pathId )
 	{
 		var key = (inst.name.ToLowerInvariant(), pathId);
 		if ( TextureCache.TryGetValue( key, out var cached ) ) return cached;
@@ -238,7 +269,8 @@ public abstract class UnityGameMount : BaseGameMount
 		try
 		{
 			var field = Assets.GetBaseField( inst, pathId );
-			texture = UnityTextures.Create( this, field, $"{Ident}/{inst.name}/{pathId}", normalMap );
+			TextureFormats[key] = field["m_TextureFormat"].AsInt;
+			texture = UnityTextures.Create( this, field, $"{Ident}/{inst.name}/{pathId}" );
 		}
 		catch ( Exception e )
 		{
