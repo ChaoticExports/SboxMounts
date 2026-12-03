@@ -34,6 +34,11 @@ The alternative people often use (RPKG-Tool "extract all" then import into an ed
 5. One location map (TEMP/TBLU walk).
 6. MJBA animation research.
 
+## Gameplay (planning note, not yet tried)
+- The Paradox echo port worked because the game's own source described each mechanic (PRs #13-#17 read SafeRoomZone, WorkerAgent, EchoActor on Dylan's PC). HITMAN has no source, so its gameplay (targets, detection, trespassing) has to be designed fresh.
+- Before writing gameplay code, run a feasibility step on level data: TEMP/TBLU zones and NPC routes, AIRG navmesh, MJBA animation (AIRG is not in the Formats table yet: unresearched).
+- Build NPCs on the engine's `BaseNpc` with `NpcAwareness`, `Disposition` and `Factions` (`engine/Sandbox.Engine/Scene/Components/Game/Npc/` in sbox-public @ dbff264) rather than from scratch.
+
 Legal: see `../legal.md` (EULA review pending).
 
-Last verified: 2026-12-03 (Dylan's install; rpkg-rs main; glaciermodding.org)
+Last verified: 2026-12-03 (Dylan's install; rpkg-rs main; glaciermodding.org; sbox-public @ dbff264 Npc folder)

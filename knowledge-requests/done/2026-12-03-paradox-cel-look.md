@@ -6,3 +6,5 @@ evidence: Dylan's Unity project: Settings/PC_Renderer.asset, Assets/Paradox/Art/
 ---
 
 The game's cel look is a URP Full Screen Pass renderer feature ("Cell Shade Trial" on `Settings/PC_Renderer.asset`, `Assets/Paradox/Art/CellShading/CellShadeTrial.shader`, material CellShadeTrial_B): log2 luminance bands, depth/normal ink lines, rim. Ported as `mounts/ParadoxProject/Shaders/paradox_cellshade.shader`; Dylan found B's values weaker in s&box than in the game, so the defaults lean towards variant C.
+
+Outcome: accepted — Unity-project paths and Dylan's feedback are Dylan-PC only, backed by ParadoxCellShade.cs doc comments, PR #15/#18 and the shaders retro; added a "Cel look" section to games/the-paradox-project.md.

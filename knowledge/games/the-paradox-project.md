@@ -9,7 +9,8 @@
 
 - Mount at `mounts/ParadoxProject/` on the shared Unity base (`engines/Unity/`). Builds and deploys to `D:\SteamLibrary\steamapps\common\sbox\mounts\ParadoxProject\` (DLL 614 KB on the first build). No `config/mounts.json` entry needed.
 - Index at s&box startup (first build, sbox.log): `The Paradox Project: 5 files, 5772 meshes, 2624 textures indexed in 946 ms`.
-- level0 plays in Sandbox as a map with the echo loop (retro `retros/2026-12-03-paradoxproject-playable-level.md`). Echo weapons, spawns and world reset (PR #10) await a playtest.
+- level0 plays in Sandbox as a map with the echo loop (retro `retros/2026-12-03-paradoxproject-playable-level.md`). Echo v3-v6 merged 2026-12-03 (PRs #13, #14, #16, #17), each one fixing what Dylan's playtest of the one before found; no playtest of v6 is recorded in the repo yet.
+- Materials use the Unity base's own shaders (lit, unlit, triplanar, foliage) and the cel look is ported as a screen pass (PRs #15, #18; retro `retros/2026-12-03-paradoxproject-shaders.md`).
 
 ## Build contents (UnityProbe on Dylan's PC, 2026-12-03)
 
@@ -18,13 +19,19 @@
 - Materials: 823; only 3 use non-default tiling (Generic_Water, x100), so tiling was not the cause of rough-looking textures.
 - Echo system source in the Unity project: `Assets/Paradox/Runtime/{Timeline,Echo,Performance}`; cycle length 300 s.
 
+## Cel look
+
+- In the game the cel look is not a material shader. It is a URP Full Screen Pass renderer feature, "Cell Shade Trial" on `Settings/PC_Renderer.asset`, shader `Assets/Paradox/Art/CellShading/CellShadeTrial.shader`, material `CellShadeTrial_B` (read in Dylan's Unity project, 2026-12-03). It bands luminance in log2 steps, inks depth and normal edges, and adds a rim, before transparents.
+- Ported as `mounts/ParadoxProject/Shaders/paradox_cellshade.shader`, drawn by `ParadoxCellShade` (a `BasePostProcess`, see `../sbox-mount-api.md` "Post-processing from a mount").
+- Dylan found B's values weaker in s&box than in the game, with thin outlines (in-game feedback 2026-12-03), so the defaults in `ParadoxCellShade.cs` lean towards variant `CellShadeTrial_C`. Live tuning: `paradox_cellshade_set <name> <value>`, `paradox_cellshade_set reset`; `paradox_cellshade 0` turns it off. Final values await Dylan's tuning.
+
 ## Mount approach
 - Vendor AssetsTools.NET (MIT) source; open the serialized files read-only from the Steam install. Built-in types (Texture2D, Mesh, Material, AudioClip, AnimationClip, GameObject, Transform, MeshRenderer, SkinnedMeshRenderer) via `classdata.tpk` (AssetRipper/Tpk nightly; see `../engines/unity.md`).
 - Texture2D: pixel data in `.resS` (StreamingInfo offset/size); BC1/BC3/BC7 → `Texture.Create` directly.
 - Mesh: unpack vertex channels/streams + index buffer; Unity is Y-up, left-handed, metres → s&box Z-up, inches (×39.37).
-- Materials: map `_MainTex`/`_BaseMap`, `_BumpMap`, `_Metallic`/`_Glossiness` onto stock shader. AllIn1 shader effects approximated.
+- Materials: our own shaders per Unity shader family (`../engines/unity.md`), complex.shader as fallback when a compiled shader isn't deployed. AllIn13D effects (e.g. the interactable outline) not ported yet.
 - AudioClip: `.resource` holds FSB5 (usually Vorbis) → decode to PCM.
 - Scenes: `level0` hierarchy → s&box map via `SceneLoader` (`engines/Unity/UnityLevelLoader.cs`); collision from Unity colliders, LOD0 only.
 - Animations: Generic clips decodable; Humanoid (muscle space) is hard.
 
-Last verified: 2026-12-03 (Dylan's install, sbox.log, UnityProbe, retros of 2026-12-03)
+Last verified: 2026-12-03 (Dylan's install, sbox.log, UnityProbe, retros of 2026-12-03, PRs #13-#19)

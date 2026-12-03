@@ -23,5 +23,7 @@ License matters because a mount is one DLL with vendored source. Permissive (MIT
 | FModel / CUE4Parse | Unreal 4/5 paks, IoStore | C# | Apache-2.0 | For any future Unreal game |
 | vgmstream | Wwise/FMOD audio decode | C | ISC-ish | Reference for `.wem`/FSB5 decoding |
 | K4os.Compression.LZ4 | LZ4 | C# | MIT | Vendor source into a mount |
+| s&box ShaderCompiler.exe | Compiles `.shader` to `.shader_c` | C# | MIT (source in sbox-public `engine/Tools/ShaderCompiler`) | Ships in `<sbox>\bin\managed\`. Installed version: `-f <files>`, only under its own root. sbox-public @ dbff264: `-slang -assets <folder>`. See `sbox-mount-api.md` "Custom shaders in a mount". |
+| tools/compile-shaders.ps1 (ours) | Compiles mount shaders through a stand-in s&box root and copies them to a mount's `Assets\shaders` | PowerShell | ours | On main since PR #15 |
 
-Last verified: 2026-12-03 (licenses read from each repo; Tpk from vendor/Tpk/README.md)
+Last verified: 2026-12-03 (licenses read from each repo; Tpk from vendor/Tpk/README.md; ShaderCompiler from sbox-public @ dbff264)
