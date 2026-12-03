@@ -79,12 +79,17 @@ public abstract class UnityGameMount : BaseGameMount
 		files.AddRange( fs.FindFile( DataFolder, "*.assets" ) );
 		files.AddRange( fs.FindFile( DataFolder, "level*" ).Where( f => !f.Contains( '.' ) ) );
 		files.Add( "globalgamemanagers" );
+		// Unity's built-ins: Cube/Cylinder/Sphere/Quad/Plane meshes and default materials. Scenes reference them as
+		// "Library/unity default resources" and "Resources/unity_builtin_extra"; PPtrs resolve by file name.
+		files.Add( "Resources/unity default resources" );
+		files.Add( "Resources/unity_builtin_extra" );
 
 		var loaded = new List<AssetsFileInstance>();
 		// Sorted so resource paths (and their _<pathId> collision suffixes) are stable between runs.
-		foreach ( var name in files.Distinct( StringComparer.OrdinalIgnoreCase ).Order( StringComparer.OrdinalIgnoreCase ) )
+		foreach ( var relative in files.Distinct( StringComparer.OrdinalIgnoreCase ).Order( StringComparer.OrdinalIgnoreCase ) )
 		{
-			var path = $"{DataFolder}/{name}";
+			var path = $"{DataFolder}/{relative}";
+			var name = relative.Contains( '/' ) ? relative[(relative.LastIndexOf( '/' ) + 1)..] : relative;
 			Stream? stream = null;
 			try
 			{

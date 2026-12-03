@@ -4,9 +4,9 @@ namespace SboxMounts.ParadoxProject.Echo;
 
 /// <summary>
 /// The Paradox echo loop, rebuilt for s&box from the game's TimelineInstance / PerformanceRecorder / EchoActor:
-/// a cycle runs for <see cref="CycleSeconds"/> while the local player is taped. When it ends (timer, F6, or
+/// a cycle runs for <see cref="CycleSeconds"/> while the local player is taped. When it ends (timer, F9, or
 /// paradox_endcycle) the tape joins the catalog, the player goes back to where the timeline started, and every
-/// earlier run replays as an echo from clock 0, all at once. Collapse (F7, or paradox_collapse) wipes the catalog
+/// earlier run replays as an echo from clock 0, all at once. Collapse (F10, or paradox_collapse) wipes the catalog
 /// and returns to Cycle 1.
 ///
 /// Single player, movement only for now: taped interactions (pickups, buttons, shooting) and world reset come next.
@@ -34,11 +34,30 @@ public sealed class EchoDirector : Component
 	Transform? _timelineStart;
 	Angles _startLook;
 
+	/// <summary>F6 is s&box's video-record key, so the loop uses F9 / F10.</summary>
+	public const string EndCycleKey = "F9", CollapseKey = "F10";
+
+	internal static readonly Sandbox.Diagnostics.Logger EchoLog = new( "ParadoxEcho" );
+	bool _loggedFirstUpdate, _loggedNoCamera;
+	PlayerController _lastPlayer;
+
+	protected override void OnStart() => EchoLog.Info( $"Echo director started in '{Scene?.Name}' (proxy={IsProxy})" );
+
 	protected override void OnUpdate()
 	{
+		if ( !_loggedFirstUpdate )
+		{
+			_loggedFirstUpdate = true;
+			EchoLog.Info( $"Echo director first update: proxy={IsProxy}, camera={(Scene.Camera.IsValid() ? Scene.Camera.GameObject.Name : "none")}, controllers={Scene.GetAllComponents<PlayerController>().Count()}" );
+		}
 		if ( IsProxy ) return;
 
 		var player = FindPlayer();
+		if ( player != _lastPlayer )
+		{
+			_lastPlayer = player;
+			EchoLog.Info( player is null ? "Echo director: no local player" : $"Echo director: taping player '{player.GameObject.Name}'" );
+		}
 		if ( player is null )
 		{
 			DrawHud( "Waiting for a player..." );
@@ -52,8 +71,8 @@ public sealed class EchoDirector : Component
 			BeginCycle();
 		}
 
-		if ( Input.Keyboard.Pressed( "F6" ) ) EndCycle();
-		else if ( Input.Keyboard.Pressed( "F7" ) ) Collapse();
+		if ( Input.Keyboard.Pressed( EndCycleKey ) ) EndCycle();
+		else if ( Input.Keyboard.Pressed( CollapseKey ) ) Collapse();
 		else Tick( player );
 
 		// Every frame, cycle change or not: the HUD command list is rebuilt each frame.
@@ -84,6 +103,7 @@ public sealed class EchoDirector : Component
 	/// <summary>Finish this cycle: keep the tape, reset to the timeline start, replay every run so far.</summary>
 	public void EndCycle()
 	{
+		EchoLog.Info( $"End Cycle {Cycle}: {_recording?.Samples.Count ?? 0} samples, {_catalog.Count} echoes in catalog" );
 		if ( _recording is not null && _recording.Samples.Count > 1 )
 		{
 			_catalog.Add( _recording );
@@ -96,6 +116,7 @@ public sealed class EchoDirector : Component
 	/// <summary>Collapse the timeline: forget every echo and start over at Cycle 1.</summary>
 	public void Collapse()
 	{
+		EchoLog.Info( "Collapse Timeline" );
 		_catalog.Clear();
 		Cycle = 1;
 		BeginCycle();
@@ -165,7 +186,11 @@ public sealed class EchoDirector : Component
 	void DrawHud( string? message )
 	{
 		var camera = Scene.Camera;
-		if ( !camera.IsValid() ) return;
+		if ( !camera.IsValid() )
+		{
+			if ( !_loggedNoCamera ) { _loggedNoCamera = true; EchoLog.Warning( "Echo director: no scene camera to draw the HUD on" ); }
+			return;
+		}
 		var hud = camera.Hud;
 		var center = new Vector2( Screen.Width * 0.5f, 24 );
 
@@ -180,7 +205,7 @@ public sealed class EchoDirector : Component
 		var time = $"{(int)left / 60}:{(int)left % 60:00}";
 		var color = urgent ? new Color( 1f, 0.35f, 0.3f ) : Color.White;
 		hud.DrawText( $"CYCLE {Cycle}    {time}    ECHOES {_echoes.Count}", 30, color, center, TextFlag.CenterTop );
-		hud.DrawText( "F6  End Cycle      F7  Collapse Timeline", 16, Color.White.WithAlpha( 0.7f ), center + new Vector2( 0, 40 ), TextFlag.CenterTop );
+		hud.DrawText( $"{EndCycleKey}  End Cycle      {CollapseKey}  Collapse Timeline", 16, Color.White.WithAlpha( 0.7f ), center + new Vector2( 0, 40 ), TextFlag.CenterTop );
 	}
 
 	[ConCmd( "paradox_echo", Help = "Start the Paradox echo loop on the current map" )]
@@ -188,7 +213,7 @@ public sealed class EchoDirector : Component
 	{
 		var scene = Game.ActiveScene;
 		if ( scene is null ) return;
-		if ( scene.GetAllComponents<EchoDirector>().Any() ) { Sandbox.Internal.GlobalGameNamespace.Log.Info( "The echo loop is already running here." ); return; }
+		if ( scene.GetAllComponents<EchoDirector>().Any() ) { EchoLog.Info( "The echo loop is already running here." ); return; }
 		var go = scene.CreateObject( true );
 		go.Name = "Echo Director";
 		go.AddComponent<EchoDirector>();
