@@ -16,7 +16,7 @@ Vendor **AssetsTools.NET** (MIT) source into the mount (only the reader parts + 
 |---|---|---|
 | Texture2D | `Texture.Create(...).WithData` | Data in `.resS` via `m_StreamData`. BC1/3/4/5/7 pass through; ETC/ASTC (mobile) need CPU decode; RGBA32 direct. Crunched textures need a crunch decoder. |
 | Mesh | `Model.Builder` + `Mesh` | Unpack `m_VertexData` channels/streams; handle 16/32-bit indices, submeshes = material slots. Convert Y-up LH metres → Z-up inches: (x, y, z) → (z, -x, y) × 39.37, swap winding (Unity front faces are clockwise, s&box counter-clockwise). **No V flip**: texture bytes and UVs both pass through. Verify against one known prop. |
-| Material | stock complex shader | `_MainTex`/`_BaseMap`, `_Color`, `_BumpMap`, `_MetallicGlossMap`, `_Metallic`, `_Glossiness`/`_Smoothness`, `_EmissionMap`. Custom shaders: approximate. |
+| Material | own shaders in `engines/Unity/Shaders` (lit, unlit, Synty triplanar, Synty foliage), complex.shader fallback | Pick by the material's shader name (`UnityMaterials.cs`). `_MainTex`/`_BaseMap`, `_Color`, `_BumpMap`, `_MetallicGlossMap`, `_Metallic`, `_Glossiness`/`_Smoothness`, `_EmissionMap`. Compiled by `tools/compile-shaders.ps1` into `mounts/<Name>/Assets/shaders` on deploy. A game's screen-space look (URP renderer features in `Settings/*_Renderer.asset`) is a `BasePostProcess` on the camera, not a material shader. |
 | SkinnedMeshRenderer + bones | bones via `AddBone`, skin weights on mesh | Bind poses from `m_BindPose`. |
 | AudioClip | `SoundFile`/`SoundStream` | `.resource` holds FSB5 (usually Vorbis). Decode to PCM. |
 | AnimationClip | `AnimationBuilder` | Generic: sample curves per frame. Humanoid muscle clips: defer (tier C). |
@@ -32,7 +32,7 @@ Vendor **AssetsTools.NET** (MIT) source into the mount (only the reader parts + 
 - `Mount` can't be `async` (MountContext is a ref struct). Index synchronously; it took <1 s for 5.8k meshes.
 - Shared helpers can't call `Log` directly (protected on the mount): use the mount's `Warning(...)` forwarder.
 - `Material.Create` / `Material.Load` / mesh buffers must run on the main thread: `if ( !ThreadSafe.IsMainThread ) await GameTask.MainThread();`.
-- DXT5nm normal maps (X in alpha) need repacking before `g_tNormal`.
+- DXT5nm normal maps (X in alpha): decode in our own shaders (x = r * a, y = g); complex.shader can't, so the fallback skips them.
 - Mip chains are largest-first in Unity; s&box wants smallest-first (reverse them, as the engine's DDS loader does). Passing them through renders atlases as grey mush.
 - Synty materials use `_Albedo_Map`/`_Normal_Map`; Sidekick uses `_ColorMap`. Sidekick parts use quad topology (2).
 - Static batching: renderers point at a world-space "Combined Mesh" slice (`m_StaticBatchInfo`). Decode the combined mesh once and slice it.
@@ -48,4 +48,6 @@ Level and material pitfalls below; details in `knowledge/engines/unity.md`.
 - Build collision from Unity's collider components; collider-only objects are common.
 - Bake object scale into sphere/capsule colliders (s&box doesn't scale their positions, and scales the radius by x only).
 - Map URP/Synty transparency and alpha clip to `SetFeature("F_TRANSLUCENT" / "F_ALPHA_TEST")`.
+- Before porting a game's look, check its render pipeline asset's renderer features (`m_RendererFeatures` in `Settings/*_Renderer.asset`): a cel/outline look there is a full-screen pass, and material shaders alone won't reproduce it.
+- Custom shaders: a missing `.shader_c` still gives a non-null `Shader`/`Material`, and `FileSystem.Mounted` doesn't see mount Assets: check the mount folder (`MountFileExists`) before using one.
 - Hide giant meshes (e.g. baked chunks, Combined Mesh, >2 MB inline) from the spawn menu; thumbnailing them freezes the game.
