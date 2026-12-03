@@ -9,7 +9,9 @@ namespace SboxMounts.ParadoxProject.Echo;
 /// earlier run replays as an echo from clock 0, all at once. Collapse (F10, or paradox_collapse) wipes the catalog
 /// and returns to Cycle 1.
 ///
-/// Single player, movement only for now: taped interactions (pickups, buttons, shooting) and world reset come next.
+/// Echoes redo the taped weapon switches and shots with real weapons, and the props the player spawned. Each cycle
+/// the world goes back to how it was when the timeline started: props spawned since are removed, props that were
+/// there are put back (re-created if destroyed). Single player.
 /// Added to every Paradox level by the mount; paradox_echo adds it to any other map.
 /// </summary>
 // IUpdateSubscriber: s&box only calls OnUpdate on components carrying this marker. Its code generator adds it to
@@ -35,6 +37,16 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	float _nextSample;
 	Transform? _timelineStart;
 	Angles _startLook;
+
+	// World reset: the removable props present when the timeline started, with a disabled copy to re-create each.
+	readonly List<(GameObject Live, Transform At, GameObject Template)> _worldSnapshot = new();
+	// Props already accounted for (snapshot, or spawned by an echo), so they aren't taped as the player's spawns.
+	readonly HashSet<GameObject> _knownProps = new();
+	readonly Dictionary<EchoTape, int> _spawnCursor = new();
+	float _nextPropScan;
+	string? _lastWeapon;
+	bool _hadWeapon;
+	const string RemovableTag = "removable"; // what the Sandbox spawners tag player-spawned props with
 
 	/// <summary>
 	/// Keys free in game and in the editor: F6 is s&box's video-record key, F9 is the editor's scene.compile shortcut
@@ -73,8 +85,12 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		{
 			_timelineStart = player.WorldTransform;
 			_startLook = player.EyeAngles;
+			SnapshotWorld();
 			BeginCycle();
 		}
+
+		var hook = player.GameObject.Components.GetOrCreate<EchoWeaponHook>();
+		hook.Director = this;
 
 		if ( Input.Keyboard.Pressed( EndCycleKey ) ) EndCycle();
 		else if ( Input.Keyboard.Pressed( CollapseKey ) ) Collapse();
@@ -96,10 +112,18 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			_nextSample = Clock + 1f / Math.Max( SamplesPerSecond, 1f );
 		}
 
+		TapeWeapon( player );
+		if ( Clock >= _nextPropScan )
+		{
+			TapeSpawns();
+			_nextPropScan = Clock + 0.1f;
+		}
+
 		Clock += Time.Delta;
 
 		foreach ( var echo in _echoes )
 			echo.Apply( Clock );
+		ReplaySpawns();
 
 		if ( Clock >= CycleSeconds )
 			EndCycle();
@@ -112,8 +136,10 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		if ( _recording is not null && _recording.Samples.Count > 1 )
 		{
 			_catalog.Add( _recording );
-			while ( _catalog.Count > MaxEchoes ) _catalog.RemoveAt( 0 );
+			while ( _catalog.Count > MaxEchoes ) { _catalog[0].Dispose(); _catalog.RemoveAt( 0 ); }
 		}
+		else _recording?.Dispose();
+		_recording = null;
 		Cycle++;
 		BeginCycle();
 	}
@@ -122,7 +148,10 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	public void Collapse()
 	{
 		EchoLog.Info( "Collapse Timeline" );
+		foreach ( var tape in _catalog ) tape.Dispose();
 		_catalog.Clear();
+		_recording?.Dispose();
+		_recording = null;
 		Cycle = 1;
 		BeginCycle();
 	}
@@ -132,6 +161,11 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		Clock = 0;
 		_nextSample = 0;
 		_recording = new EchoTape { Cycle = Cycle };
+		_lastWeapon = null;
+		_hadWeapon = false;
+		_nextPropScan = 0;
+		_spawnCursor.Clear();
+		ResetWorld();
 
 		var player = FindPlayer();
 		if ( player is not null && _timelineStart is { } start )
@@ -149,7 +183,6 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 
 		if ( _catalog.Count == 0 ) return;
 
-		var (body, clothing) = Appearance( player );
 		foreach ( var tape in _catalog )
 		{
 			// Created in the director's own scene and parented to it, so they go away with it.
@@ -158,7 +191,7 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			go.Parent = GameObject;
 			var echo = go.AddComponent<EchoGhost>();
 			echo.Tape = tape;
-			echo.Setup( body, clothing );
+			echo.Setup( player?.Renderer );
 			echo.Apply( 0 );
 			_echoes.Add( echo );
 		}
@@ -169,20 +202,149 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		foreach ( var echo in _echoes )
 			if ( echo.IsValid() ) echo.GameObject.Destroy();
 		_echoes.Clear();
+		foreach ( var tape in _catalog ) tape.Dispose();
+		_recording?.Dispose();
+		foreach ( var (_, _, template) in _worldSnapshot )
+			if ( template.IsValid() ) template.Destroy();
 	}
 
-	/// <summary>Echoes wear the player's own body and clothing; the citizen if there's no body to copy.</summary>
-	static (Model Body, List<Model> Clothing) Appearance( PlayerController player )
+	// ---- Taping actions ----
+
+	/// <summary>Called by <see cref="EchoWeaponHook"/> when the player's weapon fires.</summary>
+	internal void TapeShot( bool secondary, Ray aim ) =>
+		AddAction( new EchoTape.Action( Clock, secondary ? EchoTape.ActionKind.Secondary : EchoTape.ActionKind.Primary, Aim: aim ) );
+
+	void AddAction( EchoTape.Action action )
 	{
-		var renderer = player?.Renderer;
-		var body = renderer?.Model ?? Model.Load( "models/citizen/citizen.vmdl" );
-		var clothing = new List<Model>();
-		if ( renderer.IsValid() )
+		if ( _recording is null ) return;
+		// Keep the list in time order even if an event lands mid-frame.
+		if ( _recording.Actions.Count > 0 && _recording.Actions[^1].Time > action.Time )
+			action = action with { Time = _recording.Actions[^1].Time };
+		_recording.Actions.Add( action );
+	}
+
+	/// <summary>Tape weapon switches by watching what the player holds (the first frame tapes what they start with).</summary>
+	void TapeWeapon( PlayerController player )
+	{
+		var inventory = player.GameObject.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants )
+			?? player.GameObject.Root.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants );
+		var active = inventory?.ActiveItem;
+		var source = active.IsValid() && active is BaseCombatWeapon ? EchoGhost.SourceOf( active.GameObject ) : null;
+		var holding = source is not null;
+
+		if ( holding && source != _lastWeapon )
+			AddAction( new EchoTape.Action( Clock, EchoTape.ActionKind.Equip, Prefab: source ) );
+		else if ( !holding && _hadWeapon )
+			AddAction( new EchoTape.Action( Clock, EchoTape.ActionKind.Holster ) );
+
+		_lastWeapon = source;
+		_hadWeapon = holding;
+	}
+
+	/// <summary>Removable props the Sandbox spawners make (root objects tagged "removable" with a Prop).</summary>
+	IEnumerable<GameObject> RemovableProps() => Scene.GetAllComponents<Prop>()
+		.Select( p => p.GameObject.Root )
+		.Where( g => g.IsValid() && g != GameObject && g.Tags.Has( RemovableTag ) )
+		.Distinct();
+
+	/// <summary>Tape every new removable prop as the player's spawn, with a disabled copy to re-create it from.</summary>
+	void TapeSpawns()
+	{
+		foreach ( var go in RemovableProps().ToList() )
 		{
-			foreach ( var r in renderer.GameObject.Components.GetAll<SkinnedModelRenderer>( FindMode.InDescendants ) )
-				if ( r != renderer && r.Model is not null ) clothing.Add( r.Model );
+			if ( !_knownProps.Add( go ) ) continue;
+			var template = Template( go );
+			if ( template is null ) continue;
+			AddAction( new EchoTape.Action( Clock, EchoTape.ActionKind.Spawn, Template: template, At: go.WorldTransform ) );
+			EchoLog.Info( $"Taped spawn of '{go.Name}' at {Clock:0.0}s" );
 		}
-		return (body, clothing);
+	}
+
+	/// <summary>Echoes spawn what their run spawned, at the same moment and place.</summary>
+	void ReplaySpawns()
+	{
+		foreach ( var tape in _catalog )
+		{
+			_spawnCursor.TryGetValue( tape, out var i );
+			for ( ; i < tape.Actions.Count && tape.Actions[i].Time <= Clock; i++ )
+			{
+				var a = tape.Actions[i];
+				if ( a.Kind != EchoTape.ActionKind.Spawn || !a.Template.IsValid() ) continue;
+				if ( Restore( a.Template!, a.At ) is { } go ) _knownProps.Add( go );
+			}
+			_spawnCursor[tape] = i;
+		}
+	}
+
+	GameObject? Template( GameObject go )
+	{
+		try
+		{
+			var template = go.Clone( new CloneConfig { StartEnabled = false, Transform = go.WorldTransform, Parent = GameObject, Name = go.Name } );
+			return template;
+		}
+		catch ( Exception e ) { EchoLog.Warning( $"Couldn't copy '{go.Name}': {e.Message}" ); return null; }
+	}
+
+	GameObject? Restore( GameObject template, Transform at )
+	{
+		try
+		{
+			var go = template.Clone( new CloneConfig { StartEnabled = false, Transform = at, Name = template.Name } );
+			go.Parent = null;
+			go.WorldTransform = at;
+			go.Enabled = true;
+			try { go.NetworkSpawn(); } catch { /* single player: a local object is fine */ }
+			return go;
+		}
+		catch ( Exception e ) { EchoLog.Warning( $"Couldn't re-create '{template.Name}': {e.Message}" ); return null; }
+	}
+
+	// ---- World reset ----
+
+	/// <summary>Remember the removable props as the timeline starts.</summary>
+	void SnapshotWorld()
+	{
+		foreach ( var (_, _, template) in _worldSnapshot )
+			if ( template.IsValid() ) template.Destroy();
+		_worldSnapshot.Clear();
+		foreach ( var go in RemovableProps().ToList() )
+			if ( Template( go ) is { } template ) _worldSnapshot.Add( (go, go.WorldTransform, template) );
+		EchoLog.Info( $"Timeline start: {_worldSnapshot.Count} props in the world snapshot" );
+	}
+
+	/// <summary>Put the world back as the timeline started: drop props spawned since, return or re-create the rest.</summary>
+	void ResetWorld()
+	{
+		var keep = new HashSet<GameObject>();
+		for ( int i = 0; i < _worldSnapshot.Count; i++ )
+		{
+			var (live, at, template) = _worldSnapshot[i];
+			if ( !live.IsValid() )
+			{
+				if ( template.IsValid() && Restore( template, at ) is { } again ) live = again;
+				else continue;
+				_worldSnapshot[i] = (live, at, template);
+			}
+			else
+			{
+				live.WorldTransform = at;
+				foreach ( var rb in live.Components.GetAll<Rigidbody>( FindMode.EverythingInSelfAndDescendants ) )
+				{
+					rb.Velocity = Vector3.Zero;
+					rb.AngularVelocity = Vector3.Zero;
+				}
+			}
+			keep.Add( live );
+		}
+
+		var removed = 0;
+		foreach ( var go in RemovableProps().ToList() )
+			if ( !keep.Contains( go ) ) { go.Destroy(); removed++; }
+
+		_knownProps.Clear();
+		_knownProps.UnionWith( keep );
+		if ( removed > 0 ) EchoLog.Info( $"World reset: removed {removed} spawned props" );
 	}
 
 	PlayerController FindPlayer() =>

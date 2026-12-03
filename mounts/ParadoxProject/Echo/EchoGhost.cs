@@ -5,42 +5,65 @@ namespace SboxMounts.ParadoxProject.Echo;
 
 /// <summary>
 /// An echo: a deterministic replay of one recorded cycle (no AI), like the Paradox EchoActor.
-/// Drives a citizen body (the player's own model and clothing) through the tape's movement.
+/// Wears the player's own body and clothing, walks the taped movement, and redoes the taped weapon actions with real
+/// weapons: it holds them (as a <see cref="BaseCombatWeapon.IHolder"/> with its own inventory) and fires them along
+/// the taped aim, so its shots hit and do damage.
 /// </summary>
-public sealed class EchoGhost : Component
+public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 {
 	public EchoTape Tape { get; set; }
 
 	SkinnedModelRenderer _body;
 	CitizenAnimationHelper _anim;
+	BaseInventoryComponent _inventory;
 	bool _finished;
+	int _nextAction;
+	Ray? _shotAim;
+	EchoTape.Sample _pose;
 
-	static readonly Color GhostTint = new( 0.55f, 0.8f, 1f, 0.65f );
-
-	/// <summary>Build the body. <paramref name="clothing"/> are bone-merged onto it.</summary>
-	public void Setup( Model body, IEnumerable<Model> clothing )
+	/// <summary>Build the body as a copy of <paramref name="source"/> (the player's body renderer), minus anything a weapon owns.</summary>
+	public void Setup( SkinnedModelRenderer? source )
 	{
 		_body = AddComponent<SkinnedModelRenderer>();
-		_body.Model = body;
-		_body.Tint = GhostTint;
+		_body.Model = source?.Model ?? Model.Load( "models/citizen/citizen.vmdl" );
 		_body.UseAnimGraph = true;
-
-		foreach ( var model in clothing )
+		if ( source.IsValid() )
 		{
-			var piece = Scene.CreateObject( true );
-			piece.Name = "clothing";
-			piece.Parent = GameObject;
-			var r = piece.AddComponent<SkinnedModelRenderer>();
-			r.Model = model;
-			r.BoneMergeTarget = _body;
-			r.Tint = GhostTint;
+			_body.Tint = source!.Tint;
+			_body.MaterialGroup = source.MaterialGroup;
+			_body.BodyGroups = source.BodyGroups;
+
+			// Clothing is bone-merged onto the body. The held weapon's world model is too, so skip anything under a weapon.
+			foreach ( var r in source.GameObject.Components.GetAll<SkinnedModelRenderer>( FindMode.EverythingInDescendants ) )
+			{
+				if ( r == source || r.Model is null || !r.Enabled || r.BoneMergeTarget != source ) continue;
+				if ( r.GameObject.Components.GetInAncestorsOrSelf<BaseCombatWeapon>( true ) is not null ) continue;
+
+				var piece = Scene.CreateObject( true );
+				piece.Name = "clothing";
+				piece.Parent = GameObject;
+				var copy = piece.AddComponent<SkinnedModelRenderer>();
+				copy.Model = r.Model;
+				copy.Tint = r.Tint;
+				copy.MaterialGroup = r.MaterialGroup;
+				copy.BodyGroups = r.BodyGroups;
+				copy.BoneMergeTarget = _body;
+			}
 		}
 
 		_anim = AddComponent<CitizenAnimationHelper>();
 		_anim.Target = _body;
+
+		_inventory = AddComponent<BaseInventoryComponent>();
 	}
 
-	/// <summary>Pose the echo at cycle time <paramref name="time"/>.</summary>
+	SkinnedModelRenderer BaseCombatWeapon.IHolder.Renderer => _body;
+
+	/// <summary>Shots leave on the taped aim; anything else aims from the eyes along the taped look.</summary>
+	Ray BaseCombatWeapon.IHolder.CalculateAimRay( BaseCombatWeapon weapon ) =>
+		_shotAim ?? new Ray( WorldPosition + Vector3.Up * (_pose.Ducking ? 36f : 64f), _pose.Look.Forward );
+
+	/// <summary>Pose the echo at cycle time <paramref name="time"/> and redo the actions up to it.</summary>
 	public void Apply( float time )
 	{
 		if ( Tape is null || _anim is null ) return;
@@ -53,14 +76,63 @@ public sealed class EchoGhost : Component
 		}
 		if ( _finished ) { _finished = false; GameObject.Enabled = true; }
 
-		var s = Tape.At( time );
-		WorldPosition = s.Position;
-		WorldRotation = Rotation.FromYaw( s.Yaw );
+		_pose = Tape.At( time );
+		WorldPosition = _pose.Position;
+		WorldRotation = Rotation.FromYaw( _pose.Yaw );
 
-		_anim.WithVelocity( s.Velocity );
-		_anim.WithWishVelocity( s.Velocity );
-		_anim.IsGrounded = s.Grounded;
-		_anim.DuckLevel = s.Ducking ? 1f : 0f;
-		_anim.WithLook( s.Look.Forward );
+		_anim.WithVelocity( _pose.Velocity );
+		_anim.WithWishVelocity( _pose.Velocity );
+		_anim.IsGrounded = _pose.Grounded;
+		_anim.DuckLevel = _pose.Ducking ? 1f : 0f;
+		_anim.WithLook( _pose.Look.Forward );
+
+		while ( _nextAction < Tape.Actions.Count && Tape.Actions[_nextAction].Time <= time )
+		{
+			var action = Tape.Actions[_nextAction++];
+			try { Redo( action ); }
+			catch ( Exception e ) { EchoDirector.EchoLog.Warning( $"Echo (cycle {Tape.Cycle}) couldn't redo {action.Kind}: {e.Message}" ); }
+		}
+	}
+
+	void Redo( EchoTape.Action action )
+	{
+		switch ( action.Kind )
+		{
+			case EchoTape.ActionKind.Equip:
+				{
+					var item = _inventory.Items.FirstOrDefault( i => i.IsValid() && SourceOf( i.GameObject ) == action.Prefab )
+						?? (action.Prefab is null ? null : _inventory.Pickup( action.Prefab ));
+					if ( item.IsValid() ) _inventory.Switch( item );
+					break;
+				}
+			case EchoTape.ActionKind.Holster:
+				_inventory.ForceHolster();
+				break;
+			case EchoTape.ActionKind.Primary:
+			case EchoTape.ActionKind.Secondary:
+				{
+					if ( _inventory.ActiveItem is not BaseCombatWeapon weapon || !weapon.IsValid() ) break;
+					var primary = action.Kind == EchoTape.ActionKind.Primary;
+
+					// The tape already paced the shots and the echo's ammo is endless: top up, clear the cooldown, fire.
+					if ( primary && weapon.UsesPrimaryClip ) weapon.Clip1 = Math.Max( weapon.Clip1, weapon.ClipMaxSize );
+					if ( weapon.PrimaryAmmoType is { } a1 ) _inventory.SetAmmo( a1, 9999 );
+					if ( weapon.SecondaryAmmoType is { } a2 ) _inventory.SetAmmo( a2, 9999 );
+					if ( primary ) weapon.SetNextPrimaryFire( 0 ); else weapon.SetNextSecondaryFire( 0 );
+
+					_shotAim = action.Aim;
+					try { if ( primary ) weapon.FirePrimary( GameObject ); else weapon.FireSecondary( GameObject ); }
+					finally { _shotAim = null; }
+					break;
+				}
+		}
+	}
+
+	/// <summary>The prefab a weapon was made from: its own GameObject's, or the nearest ancestor's below the holder.</summary>
+	internal static string? SourceOf( GameObject go )
+	{
+		for ( var g = go; g.IsValid() && g.Components.Get<BaseInventoryComponent>() is null; g = g.Parent )
+			if ( !string.IsNullOrEmpty( g.PrefabInstanceSource ) ) return g.PrefabInstanceSource;
+		return null;
 	}
 }
