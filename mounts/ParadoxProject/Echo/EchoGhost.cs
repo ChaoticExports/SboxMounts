@@ -168,7 +168,7 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 					_shotAim = action.Aim;
 					try { if ( primary ) weapon.FirePrimary( GameObject ); else weapon.FireSecondary( GameObject ); }
 					finally { _shotAim = null; }
-					SetParameter( "b_attack", true ); // the recoil gesture the player's body plays
+					Trigger( "b_attack" ); // the recoil gesture the player's body plays
 					break;
 				}
 		}
@@ -197,7 +197,8 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 
 	/// <summary>
 	/// Pose the body for what's in hand, as the player's body is posed (PlayerController.UpdateWeaponHold). The engine
-	/// only does this for a player holder, so a weapon held by the echo would otherwise hang at its side.
+	/// only does this for a player holder, so a weapon held by the echo would otherwise hang at its side. Unlike the
+	/// engine, a weapon that names no hold gets "pistol": nothing else poses the echo, and a gun at the hip is the bug.
 	/// </summary>
 	void UpdateHold()
 	{
@@ -229,6 +230,16 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 		"tool" => "physgun",
 		_ => null
 	};
+
+	/// <summary>Pulse a gesture bool (b_attack): a trigger on AnimGraph2, an auto-reset parameter on the legacy graph.</summary>
+	void Trigger( string name )
+	{
+		if ( !_body.IsValid() ) return;
+		if ( _body.Animation.Graph is not null ) { _body.Animation.Parameters.TryTrigger( name ); return; }
+#pragma warning disable CS0618
+		_body.Set( name, true );
+#pragma warning restore CS0618
+	}
 
 	/// <summary>Set an animgraph parameter on the body, whichever graph system the model uses.</summary>
 	void SetParameter( string name, object value )
