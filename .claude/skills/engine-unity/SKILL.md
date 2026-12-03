@@ -20,7 +20,7 @@ Vendor **AssetsTools.NET** (MIT) source into the mount (only the reader parts + 
 | SkinnedMeshRenderer + bones | bones via `AddBone`, skin weights on mesh | Bind poses from `m_BindPose`. |
 | AudioClip | `SoundFile`/`SoundStream` | `.resource` holds FSB5 (usually Vorbis). Decode to PCM. |
 | AnimationClip | `AnimationBuilder` | Generic: sample curves per frame. Humanoid muscle clips: defer (tier C). |
-| Scene (`levelN`) | `SceneLoader<T>` (`engines/Unity/UnityLevelLoader.cs`) | Built: active MeshRenderers → ModelRenderer (per-renderer child model `renderers/<file>/<id>.vmdl`), LOD0 only (LODGroup), static-batch slices of "Combined Mesh", realtime+mixed lights (skip baked-only), `*spawn*` → SpawnPoint. Collision comes from Unity's own Box/Sphere/Capsule/MeshColliders (many sit on renderer-less objects), not from renderers. Rotation q → (-z, x, -y, w). `OnLevelBuilt` lets a game mount add gameplay components. |
+| Scene (`levelN`) | `SceneLoader<T>` (`engines/Unity/UnityLevelLoader.cs`) | Built: active MeshRenderers → ModelRenderer (per-renderer child model `renderers/<file>/<id>.vmdl`), LOD0 only (LODGroup), static-batch slices of "Combined Mesh", realtime+mixed lights (skip baked-only), `*spawn*` → SpawnPoint. Collision comes from Unity's own Box/Sphere/Capsule/MeshColliders (many sit on renderer-less objects), not from renderers. Rotation q → (-z, x, -y, w). Built-in primitives come from `unity default resources`. `OnLevelBuilt` lets a game mount add gameplay components. |
 
 ## Vertical slice
 1. Open `sharedassets0.assets` read-only, list Texture2D and Mesh objects with names → console command `<ident>_list`.
@@ -41,10 +41,11 @@ Vendor **AssetsTools.NET** (MIT) source into the mount (only the reader parts + 
 - Names collide across files: prefix with the source file or path id.
 - Stripped type trees in player builds are normal; `classdata.tpk` must match the Unity version family.
 - Unity 6 adds new mesh/texture fields: check AssetsTools.NET version supports 6000.x.
-- Unset complex.shader slots render a 2x2 black/white checker (AO, metalness, tint mask, self-illum): bind neutral textures (white/black, flat normal 128,128,255) to every slot you don't map.
-- Built-in primitives (Cube, Sphere, Cylinder...) live in `Resources/unity default resources` (and `unity_builtin_extra`); levels use thousands of them. Index those files last so game assets keep their plain paths.
-- LODGroups: render LOD0 only, or every LOD draws at once and z-fights.
-- Colliders: build them from Unity's collider components; collider-only objects (no renderer) are common (e.g. ring segments). Skip triggers and disabled ones.
-- s&box sphere/capsule colliders ignore the object's scale for positions and scale radius by x only: bake scale in (signed for offsets, abs + Unity's max-of-other-axes rule for the radius) and leave the collider object at scale 1.
-- Transparency: URP/Synty `_Surface == 1` or custom queue 3000-4999 → `material.SetFeature("F_TRANSLUCENT", 1)` with `g_flOpacityScale` = tint alpha; `_AlphaClip` → `F_ALPHA_TEST` + `g_flAlphaTestReference`. Don't trust `_Mode` outside the built-in Standard shader.
-- Hide giant meshes (HoloChunk, Combined Mesh, >2 MB inline) from the spawn menu: thumbnail baking them froze the game.
+Level and material pitfalls below; details in `knowledge/engines/unity.md`.
+- Bind a neutral texture to every complex.shader slot you don't map, or it renders a black/white checker.
+- Index `Resources/unity default resources` (+ `unity_builtin_extra`) last: levels use its built-in primitives.
+- Render LOD0 only.
+- Build collision from Unity's collider components; collider-only objects are common.
+- Bake object scale into sphere/capsule colliders (s&box doesn't scale their positions, and scales the radius by x only).
+- Map URP/Synty transparency and alpha clip to `SetFeature("F_TRANSLUCENT" / "F_ALPHA_TEST")`.
+- Hide giant meshes (e.g. baked chunks, Combined Mesh, >2 MB inline) from the spawn menu; thumbnailing them freezes the game.

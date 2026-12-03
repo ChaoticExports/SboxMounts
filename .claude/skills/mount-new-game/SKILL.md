@@ -35,15 +35,17 @@ Follow the sub-skill's slice steps. Exit check: Dylan's s&box shows the mount in
 props + textures → materials quality → sounds → characters (bind pose + ragdoll) → maps → animations. One PR per step. Each step ends with a test spawn.
 
 ## Diagnose from data
-When Dylan reports something missing or wrong in game, probe the game files before guessing: extend the probe tool (`tools/unity-probe` branch for Unity) with a mode that dumps the objects, components, materials or colliders involved, run it on his PC, then fix. Every Paradox playtest bug was found this way.
+When Dylan reports something missing or wrong in game, probe before guessing: add a mode to the probe tool (`tools/unity-probe` branch for Unity) that dumps the objects, components, materials or colliders involved, run it on his PC, then fix. Most Paradox playtest bugs were found this way; the rest came from the mount's own log.
+Exit check: the probe output names the object or field behind the bug before any fix is written.
 
 ## Gameplay in a mount
-A mount can carry more than content: its components and ConCmds join the game's type library, and a level loader hook (`OnLevelBuilt` for Unity) can add them to the map. The game's own scripts don't come across; rebuild the systems Dylan cares about as s&box components from his source (only for games he owns the code of, like Paradox).
-- Components built with plain dotnet must implement `Sandbox.Internal.IUpdateSubscriber` (or the fixed-update/pre-render ones), or OnUpdate silently never runs.
-- Don't bind F1, F2, F6 (video record), F11, or the editor's F2/F3/F7/F8/F9. F4 and F10 are free.
-- Log through a named `Sandbox.Diagnostics.Logger` at every state change, so a playtest can be read from `<sbox>\logs\` instead of asking Dylan.
-- Use the engine's gameplay APIs instead of faking: `BaseCombatWeapon.IHolder` + `BaseInventoryComponent` let a non-player body hold and fire real weapons; `BaseCombatWeapon.IEvents` reports a player's shots; Sandbox-spawned props are root objects tagged `removable` with a `Prop`.
-- Keep each playtest to a short checklist of what to try, and fix everything reported in one build.
+A mount can ship gameplay components and ConCmds; the game's own scripts don't come across, so rebuild the systems Dylan cares about from his source (only for games whose code he owns). Details: `knowledge/sbox-mount-api.md` (gameplay section).
+- Implement `Sandbox.Internal.IUpdateSubscriber` on any component that needs OnUpdate.
+- Pick keys that s&box and the editor don't already use (see knowledge).
+- Log every state change through a named `Sandbox.Diagnostics.Logger`, so a playtest can be read from `<sbox>\logs\`.
+- Use the engine's weapon, inventory and prop APIs instead of faking them (see knowledge).
+- Give Dylan a short checklist per playtest, and fix everything reported in one build.
+Exit check: the s&box log shows the component's first-update line, and each playtest item has a log line that proves it ran.
 
 ## 5. After each attempt
 Run the `retro` skill. Update the status artifact page for Dylan only if he needs to see or decide something.

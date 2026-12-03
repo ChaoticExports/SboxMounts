@@ -11,3 +11,4 @@ Gameplay code in a mount:
 - Weapons for non-player bodies: implement `BaseCombatWeapon.IHolder` (GameObject, Renderer, CalculateAimRay) above the weapon and add a `BaseInventoryComponent`; `Pickup(prefabPath)`, `Switch`, `FirePrimary(attacker)`. A player's weapon events (`attack`, `deploy`, `holster`, `reload`) reach components on its ancestors through `BaseCombatWeapon.IEvents`.
 - Sandbox gamemode spawns props as root `GameObject`s tagged `removable` with a `Prop` (and a BoxCollider + Rigidbody when the model has no physics). Its ISpawnEvents/IUndoEvents live in the sandbox package, so a mount must watch the scene instead.
 - No public `GameObject.Deserialize(JsonObject)`: keep disabled clones (`Clone(new CloneConfig { StartEnabled = false })`) to re-create objects later.
+- Logging: a named `Sandbox.Diagnostics.Logger` writes to `<sbox>\logs\` under its name, which is how playtests were read without asking Dylan.

@@ -1,6 +1,6 @@
 # Retro: The Paradox Project: textures, level as a map, echo loop
 
-Date: 2026-12-03 / Model: Claude Opus 5.5 (code), Claude on Dylan's PC (build, probes) / Outcome: success. The level plays in Sandbox, the echo loop works, and props, glass and collision look right. Echo weapons, spawns and world reset (PR #10) are awaiting a playtest.
+Date: 2026-12-03 / Model: Claude Opus 5.5 (code; builds and probes ran through a Remote Control session on Dylan's PC) / Outcome: success. The level plays in Sandbox, the echo loop works, and props, glass and collision look right. Echo weapons, spawns and world reset (PR #10) are awaiting a playtest.
 
 ## What we tried
 - Fixed the props first: materials, texture mips, collision and spawn-menu categories (PRs #3, #4).
