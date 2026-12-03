@@ -40,7 +40,7 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 	/// Shader settings. Started from the game's CellShadeTrial_B (BandStrength 0.6, EdgeStrength 0.6, EdgeInk 0.15,
 	/// EdgePixels 1, EdgeDepth 0.03, EdgeNormal 0.45, RimStrength 0.08, Saturation 1.1, BandSoftness 0.16); Dylan found
 	/// that weaker than the game with thin outlines (playtest 2026-12-03), so bands, ink and rim are pushed towards
-	/// CellShadeTrial_C. Distances are Unity metres (converted to inches when set).
+	/// CellShadeTrial_C; ink width stays 1 px at 1080p (Dylan tried 1 to 3). Distances are Unity metres (converted to inches when set).
 	/// </summary>
 	static readonly Dictionary<string, float> Defaults = new()
 	{
@@ -51,7 +51,7 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 		["Saturation"] = 1.15f,
 		["EdgeStrength"] = 1f,
 		["EdgeInk"] = 0.08f,
-		["EdgePixels"] = 1.6f,
+		["EdgePixels"] = 1f, // Dylan, in game: 1 reads best, 2 gets blurry
 		["EdgeDepth"] = 0.025f,
 		["EdgeNormal"] = 0.3f,
 		["EdgeFadeStart"] = 18f,
