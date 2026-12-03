@@ -1,0 +1,15 @@
+# Never commit game content. Mounts read the player's install in place.
+*.rpkg
+*.assets
+*.resS
+*.resource
+*.pak
+*.utoc
+*.ucas
+extracted/
+dumps/
+# Build output
+bin/
+obj/
+*.user
+.vs/

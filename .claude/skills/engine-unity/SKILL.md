@@ -1,0 +1,33 @@
+---
+name: engine-unity
+description: Engine sub-skill for mounting Unity games (Mono or IL2CPP) in s&box. Used by mount-new-game when the install has UnityPlayer.dll and a *_Data folder.
+---
+
+# Unity games
+
+## Fingerprint
+`UnityPlayer.dll`, `<Game>_Data\`, `globalgamemanagers`, `level0..N`, `sharedassetsN.assets`, `resources.assets`, `.resS`/`.resource` side files. `Managed\` = Mono (easy). `GameAssembly.dll` + `il2cpp_data\` = IL2CPP (MonoBehaviour fields need Il2CppDumper output; built-in types still fine). Unity version: printable string near the start of `globalgamemanagers`. Addressables/AssetBundles: `StreamingAssets\aa\` or `*.bundle`.
+
+## Library
+Vendor **AssetsTools.NET** (MIT) source into the mount (only the reader parts + `classdata.tpk` as an embedded resource). AssetRipper is GPL: reference only.
+
+## Asset mapping
+| Unity | s&box | Notes |
+|---|---|---|
+| Texture2D | `Texture.Create(...).WithData` | Data in `.resS` via `m_StreamData`. BC1/3/4/5/7 pass through; ETC/ASTC (mobile) need CPU decode; RGBA32 direct. Crunched textures need a crunch decoder. |
+| Mesh | `Model.Builder` + `Mesh` | Unpack `m_VertexData` channels/streams; handle 16/32-bit indices, submeshes = material slots. Convert Y-up LH metres → Z-up RH inches: (x, y, z) → (z, -x, y) × 39.37, flip winding. Verify against one known prop. |
+| Material | stock complex shader | `_MainTex`/`_BaseMap`, `_Color`, `_BumpMap`, `_MetallicGlossMap`, `_Metallic`, `_Glossiness`/`_Smoothness`, `_EmissionMap`. Custom shaders: approximate. |
+| SkinnedMeshRenderer + bones | bones via `AddBone`, skin weights on mesh | Bind poses from `m_BindPose`. |
+| AudioClip | `SoundFile`/`SoundStream` | `.resource` holds FSB5 (usually Vorbis). Decode to PCM. |
+| AnimationClip | `AnimationBuilder` | Generic: sample curves per frame. Humanoid muscle clips: defer (tier C). |
+| Scene (`levelN`) | `Scene` | GameObject/Transform/MeshFilter/MeshRenderer → ModelRenderer; colliders → ModelCollider/box/sphere. |
+
+## Vertical slice
+1. Open `sharedassets0.assets` read-only, list Texture2D and Mesh objects with names → console command `<ident>_list`.
+2. Load one texture, then one mesh with its material → spawn.
+3. Register every Mesh as `models/<name>.vmdl`, every Texture2D as `textures/<name>.vtex`.
+
+## Pitfalls
+- Names collide across files: prefix with the source file or path id.
+- Stripped type trees in player builds are normal; `classdata.tpk` must match the Unity version family.
+- Unity 6 adds new mesh/texture fields: check AssetsTools.NET version supports 6000.x.

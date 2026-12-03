@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Rename: AssemblyName must be package.local.<ident> -->
+  <PropertyGroup>
+    <AssemblyName>package.local.template</AssemblyName>
+    <RootNamespace>Sandbox.Mounting.Template</RootNamespace>
+    <TargetFramework>net10.0</TargetFramework>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <MountFolderName>Template</MountFolderName>
+    <SboxDir Condition="'$(SboxDir)' == ''">D:\SteamLibrary\steamapps\common\sbox</SboxDir>
+    <DeployToSbox Condition="'$(DeployToSbox)' == ''">true</DeployToSbox>
+  </PropertyGroup>
+
+  <!-- Compile against the installed engine so the mount matches the build it runs in. -->
+  <ItemGroup>
+    <Reference Include="Sandbox.Engine"><HintPath>$(SboxDir)\bin\managed\Sandbox.Engine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Sandbox.System"><HintPath>$(SboxDir)\bin\managed\Sandbox.System.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Sandbox.Filesystem"><HintPath>$(SboxDir)\bin\managed\Sandbox.Filesystem.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Sandbox.Mounting"><HintPath>$(SboxDir)\bin\managed\Sandbox.Mounting.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- Only this one DLL is loaded by s&box: vendor dependencies as source under ./Vendor -->
+
+  <Target Name="DeployMount" AfterTargets="Build" Condition="'$(DeployToSbox)' == 'true'">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(SboxDir)\mounts\$(MountFolderName)" />
+  </Target>
+</Project>
