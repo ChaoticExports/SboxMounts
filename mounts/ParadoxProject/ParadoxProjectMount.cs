@@ -21,5 +21,37 @@ public class ParadoxProjectMount : UnityGameMount
 		var echo = new GameObject( true, "Echo Director" );
 		echo.Parent = root;
 		echo.AddComponent<EchoDirector>();
+
+		// The Safe Room card readers that end the cycle / collapse the timeline in the game.
+		foreach ( var go in Descendants( root ) )
+		{
+			EchoButton.Kind? kind = go.Name switch
+			{
+				"EndCycle_Button" => EchoButton.Kind.EndCycle,
+				"Collapse_Button" => EchoButton.Kind.Collapse,
+				_ => null
+			};
+			if ( kind is null ) continue;
+
+			go.AddComponent<EchoButton>().Action = kind.Value;
+			// Pressing traces against colliders; the card readers had none in Unity.
+			if ( go.Components.Get<Collider>() is null && go.Components.Get<ModelRenderer>() is { Model: { } model } )
+			{
+				var collider = go.AddComponent<ModelCollider>();
+				collider.Model = model;
+				collider.Static = true;
+			}
+		}
+	}
+
+	static IEnumerable<GameObject> Descendants( GameObject root )
+	{
+		var stack = new Stack<GameObject>( root.Children );
+		while ( stack.Count > 0 )
+		{
+			var go = stack.Pop();
+			yield return go;
+			foreach ( var child in go.Children ) stack.Push( child );
+		}
 	}
 }
