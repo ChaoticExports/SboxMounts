@@ -11,6 +11,8 @@ using AssetsTools.NET.Extra;
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> go <regex> [level0]
 //       GameObjects whose name matches: active-in-hierarchy, path, components, and for renderers enabled state,
 //       static batching, LODGroup slot and materials (shader, texture properties, formats). Children to depth 3.
+//   dotnet run --project tools/UnityProbe -- <Game_Data dir> colliders [level0]
+//       Collider counts per type: active+enabled, triggers, and solid ones with / without a MeshRenderer on the same GameObject.
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> lods [level0]
 //       LODGroup count, and how many renderers sit in LOD0 vs LOD1+ slots (active+enabled).
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> mipcheck <file> <pathId> <outDir>
@@ -62,6 +64,7 @@ switch ( mode )
 	case "mipcheck": MipCheck( args[2], long.Parse( args[3] ), args[4] ); break;
 	case "go": GameObjects( args.Length > 3 ? args[3] : "level0", args[2] ); break;
 	case "lods": Lods( args.Length > 2 ? args[2] : "level0" ); break;
+	case "colliders": Colliders( args.Length > 2 ? args[2] : "level0" ); break;
 	default: Console.WriteLine( $"unknown mode {mode}" ); return 1;
 }
 return 0;
@@ -547,6 +550,29 @@ void Lods( string levelName )
 	}
 	Console.WriteLine( $"{levelName}: active MeshFilters with an unresolved external mesh: {ext.Values.Sum()}" );
 	foreach ( var (k, n) in ext.OrderByDescending( p => p.Value ) ) Console.WriteLine( $"  {n,5} x {k}" );
+}
+
+// Collider census: per type, active+enabled, trigger or solid, and whether the same GameObject has a MeshRenderer.
+void Colliders( string levelName )
+{
+	var lvl = files.First( f => f.name == levelName );
+	var sg = BuildGraph( lvl );
+	var withRenderer = new HashSet<long>( lvl.file.GetAssetsOfType( AssetClassID.MeshRenderer ).Select( i => am.GetBaseField( lvl, i )["m_GameObject.m_PathID"].AsLong ) );
+	foreach ( var type in new[] { AssetClassID.MeshCollider, AssetClassID.BoxCollider, AssetClassID.SphereCollider, AssetClassID.CapsuleCollider } )
+	{
+		int all = 0, on = 0, trig = 0, solidWithR = 0, solidNoR = 0;
+		foreach ( var i in lvl.file.GetAssetsOfType( type ) )
+		{
+			all++;
+			var c = am.GetBaseField( lvl, i );
+			var go = c["m_GameObject.m_PathID"].AsLong;
+			if ( !c["m_Enabled"].AsBool || !sg.ActiveInHierarchy( go ) ) continue;
+			on++;
+			if ( c["m_IsTrigger"].AsBool ) { trig++; continue; }
+			if ( withRenderer.Contains( go ) ) solidWithR++; else solidNoR++;
+		}
+		Console.WriteLine( $"{levelName}: {type}: {all} total, {on} active+enabled: {trig} triggers, solid {solidWithR} on a MeshRenderer GameObject, solid {solidNoR} on a GameObject without one" );
+	}
 }
 
 void GameObjects( string levelName, string pattern )
