@@ -120,8 +120,11 @@ PS
 		float3 p = float3( -positionWs.y, positionWs.z, positionWs.x ) / 39.3701;
 		float3 nu = float3( -n.y, n.z, n.x );
 
-		float3 w = pow( abs( nu ) * float3( 1.0, g_flTriTopToSide, 1.0 ), max( g_flTriFade, 0.001 ) );
-		w /= max( dot( w, 1.0 ), 1e-5 );
+		// Normalise by the largest axis before the pow: a fade of 50 would underflow 0.6^50 to zero on every axis.
+		float3 w = abs( nu ) * float3( 1.0, g_flTriTopToSide, 1.0 );
+		w /= max( max( w.x, w.y ), max( w.z, 1e-5 ) );
+		w = pow( w, max( g_flTriFade, 0.001 ) );
+		w /= dot( w, 1.0 ); // the largest axis is 1, so the sum is at least 1
 		bool top = nu.y >= 0.0;
 
 		float2 uvX = p.zy, uvY = p.xz, uvZ = p.xy;

@@ -27,11 +27,12 @@ if ( -not (Test-Path $compiler) ) { throw "ShaderCompiler.exe not found under $E
 $root = Join-Path $env:TEMP 'sboxmounts-shaders'
 $work = Join-Path $root "mounts\$Mount\Assets\shaders"
 New-Item -ItemType Directory -Force $work | Out-Null
-foreach ( $link in 'bin', 'core' )
-{
-	$path = Join-Path $root $link
-	if ( -not (Test-Path $path) ) { New-Item -ItemType Junction -Path $path -Target (Join-Path $Engine $link) | Out-Null }
-}
+
+# Junctions into the live install. Remove them with rmdir (never a recursive delete, which would follow them).
+function Remove-Junctions { foreach ( $link in 'bin', 'core' ) { $p = Join-Path $root $link; if ( Test-Path $p ) { cmd /c rmdir "$p" | Out-Null } } }
+Remove-Junctions
+foreach ( $link in 'bin', 'core' ) { New-Item -ItemType Junction -Path (Join-Path $root $link) -Target (Join-Path $Engine $link) | Out-Null }
+try {
 # The engine file system mounts every addon's Assets folder at startup and fails if one is missing.
 Get-ChildItem (Join-Path $Engine 'addons') -Directory | ForEach-Object {
 	New-Item -ItemType Directory -Force (Join-Path $root "addons\$($_.Name)\Assets") | Out-Null
@@ -53,6 +54,8 @@ $env:FACEPUNCH_ENGINE = $root
 try { & (Join-Path $root 'bin\managed\ShaderCompiler.exe') -f @inputs }
 finally { $env:FACEPUNCH_ENGINE = $previous }
 if ( $LASTEXITCODE -ne 0 ) { throw "ShaderCompiler.exe failed ($LASTEXITCODE)" }
+}
+finally { Remove-Junctions }
 
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 foreach ( $s in $shaders )
