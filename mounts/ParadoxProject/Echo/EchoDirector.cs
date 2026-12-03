@@ -4,7 +4,7 @@ namespace SboxMounts.ParadoxProject.Echo;
 
 /// <summary>
 /// The Paradox echo loop, rebuilt for s&box from the game's TimelineInstance / PerformanceRecorder / EchoActor:
-/// a cycle runs for <see cref="CycleSeconds"/> while the local player is taped. When it ends (timer, F9, or
+/// a cycle runs for <see cref="CycleSeconds"/> while the local player is taped. When it ends (timer, F4, or
 /// paradox_endcycle) the tape joins the catalog, the player goes back to where the timeline started, and every
 /// earlier run replays as an echo from clock 0, all at once. Collapse (F10, or paradox_collapse) wipes the catalog
 /// and returns to Cycle 1.
@@ -34,8 +34,11 @@ public sealed class EchoDirector : Component
 	Transform? _timelineStart;
 	Angles _startLook;
 
-	/// <summary>F6 is s&box's video-record key, so the loop uses F9 / F10.</summary>
-	public const string EndCycleKey = "F9", CollapseKey = "F10";
+	/// <summary>
+	/// Keys free in game and in the editor: F6 is s&box's video-record key, F9 is the editor's scene.compile shortcut
+	/// (F1/F2/F11 are bound too, F7/F8/F3 are editor shortcuts), so the loop uses F4 / F10.
+	/// </summary>
+	public const string EndCycleKey = "F4", CollapseKey = "F10";
 
 	internal static readonly Sandbox.Diagnostics.Logger EchoLog = new( "ParadoxEcho" );
 	bool _loggedFirstUpdate, _loggedNoCamera;
