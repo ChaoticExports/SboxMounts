@@ -150,10 +150,20 @@ public static class UnityMaterials
 	static bool IsAvailable( UnityGameMount host, string shader )
 	{
 		if ( ShaderAvailable.TryGetValue( shader, out var ok ) ) return ok;
-		ok = Shader.Load( shader ) is not null;
+		// Shader.Load hands back an object even for a missing path, so look for the compiled file the mount's
+		// Assets\shaders folder serves (the .shader source is deployed next to it).
+		ok = FileSystem.Mounted.FileExists( shader + "_c" ) || FileSystem.Mounted.FileExists( shader );
 		ShaderAvailable[shader] = ok;
-		if ( !ok ) host.Warning( $"{host.Title}: {shader} isn't deployed (run tools/compile-shaders.ps1); using complex.shader for those materials" );
+		if ( ok ) host.Info( $"{host.Title}: using {shader}" );
+		else host.Warning( $"{host.Title}: {shader} isn't deployed (run tools/compile-shaders.ps1); using complex.shader for those materials" );
 		return ok;
+	}
+
+	/// <summary>Forget shader availability and live materials when a mount shuts down. Main thread.</summary>
+	internal static void Reset()
+	{
+		ShaderAvailable.Clear();
+		CustomMaterials.Clear();
 	}
 
 	/// <summary>sRGB to linear per channel (alpha untouched), extended past 1 for HDR colours like Unity's GammaToLinearSpace.</summary>
@@ -162,9 +172,10 @@ public static class UnityMaterials
 	static float ToLinear( float v ) => v <= 0.04045f ? v / 12.92f : MathF.Pow( (v + 0.055f) / 1.055f, 2.4f );
 	static Vector3 Rgb( Color c ) => new( c.r, c.g, c.b );
 
-	static void SetBlending( Material material, Props p, bool castShadows = true )
+	static void SetBlending( Material material, Props p, bool castShadows = true, bool canBlend = true )
 	{
-		if ( p.Translucent )
+		// unity_triplanar has no F_TRANSLUCENT: a transparent PolygonShader material renders opaque there.
+		if ( p.Translucent && canBlend )
 		{
 			material.SetFeature( "F_TRANSLUCENT", 1 );
 			material.SetFeature( "F_DO_NOT_CAST_SHADOWS", 1 );
@@ -281,7 +292,7 @@ public static class UnityMaterials
 			material.Set( slot.Replace( "g_vTri", "g_vTriNormal" ), TilingOffset( p, $"_Triplanar_Normal_Tiling_{prop}", $"_Triplanar_Normal_Offset_{prop}", 0.01f ) );
 		}
 
-		SetBlending( material, p );
+		SetBlending( material, p, canBlend: false );
 	}
 
 	static void SetupFoliage( Material material, Props p )

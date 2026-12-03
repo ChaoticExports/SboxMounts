@@ -230,6 +230,7 @@ public abstract class UnityGameMount : BaseGameMount
 			CombinedMeshCache.Clear();
 		}
 		MaterialCache.Clear();
+		UnityMaterials.Reset();
 	}
 
 	/// <summary>Decode a Texture2D once per mount and share it between materials and direct spawns. Caller holds Gate.</summary>

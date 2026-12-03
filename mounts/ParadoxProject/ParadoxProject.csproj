@@ -46,8 +46,12 @@
   </Target>
 
   <!-- The Unity base's own shaders (engines/Unity/Shaders): compiled with s&box's ShaderCompiler, served from the
-       mount's Assets\shaders. Without them materials fall back to complex.shader. -p:CompileShaders=false skips. -->
+       mount's Assets\shaders. Without them materials fall back to complex.shader. -p:CompileShaders=false skips.
+       A compile failure is a warning, not a failed build: the DLL is already deployed by then and still works. -->
   <Target Name="DeployShaders" AfterTargets="DeployMount" Condition="'$(DeployToSbox)' == 'true' And '$(CompileShaders)' == 'true'">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\tools\compile-shaders.ps1&quot; -Engine &quot;$(SboxDir)&quot; -Mount &quot;$(MountFolderName)&quot; -OutDir &quot;$(SboxDir)\mounts\$(MountFolderName)\Assets\shaders&quot;" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\tools\compile-shaders.ps1&quot; -Engine &quot;$(SboxDir)&quot; -Mount &quot;$(MountFolderName)&quot; -OutDir &quot;$(SboxDir)\mounts\$(MountFolderName)\Assets\shaders&quot;" ContinueOnError="true">
+      <Output TaskParameter="ExitCode" PropertyName="ShaderExitCode" />
+    </Exec>
+    <Warning Condition="'$(ShaderExitCode)' != '0'" Text="Unity shaders failed to compile (exit $(ShaderExitCode)); materials fall back to complex.shader. See the ShaderCompiler output above." />
   </Target>
 </Project>
