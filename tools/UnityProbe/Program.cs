@@ -1,11 +1,11 @@
-using AssetsTools.NET;
+﻿using AssetsTools.NET;
 using AssetsTools.NET.Extra;
 
 // UnityProbe: read-only diagnostics for a Unity player build, opened the way the s&box Unity mount opens it.
 //
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> summary
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> mesh <name> [name...]   (exact m_Name, case-insensitive)
-//   dotnet run --project tools/UnityProbe -- <Game_Data dir> find <substring>        (list mesh names containing it)
+//   dotnet run --project tools/UnityProbe -- <Game_Data dir> find <substring>        (list mesh names containing it; * = all)
 //
 // Never writes anything. Game data stays where it is.
 
@@ -90,7 +90,7 @@ void Find( string sub )
 		foreach ( var i in f.file.GetAssetsOfType( AssetClassID.Mesh ) )
 		{
 			var n = MeshName( f, i );
-			if ( n.Contains( sub, StringComparison.OrdinalIgnoreCase ) ) Console.WriteLine( $"{f.name}:{i.PathId} {n}" );
+			if ( sub == "*" || n.Contains( sub, StringComparison.OrdinalIgnoreCase ) ) Console.WriteLine( $"{f.name}:{i.PathId} {n}" );
 		}
 }
 
@@ -171,33 +171,74 @@ void Meshes( string[] wanted )
 			var key = (f.name, i.PathId);
 			if ( !users.TryGetValue( key, out var us ) ) { Console.WriteLine( "  renderer: none references this mesh" ); continue; }
 			Console.WriteLine( $"  renderers: {string.Join( ", ", us.GroupBy( u => u.Kind ).Select( g => $"{g.Key} x{g.Count()}" ) )}" );
-			var first = us[0];
-			Console.WriteLine( $"  materials of first {first.Kind} (in {first.File.name}):" );
-			foreach ( var mp in first.Mats )
+			// The mount (UnityGameMount.MaterialsFor) takes MeshRenderers first, then the first renderer whose first material has any texture.
+			var ordered = us.OrderBy( u => u.Kind == "MeshRenderer" ? 0 : 1 ).ToList();
+			var pick = ordered.FindIndex( u => u.Mats.Count > 0 && HasAnyTexture( u.File, u.Mats[0] ) );
+			if ( pick < 0 ) pick = 0;
+			for ( var r = 0; r < Math.Min( ordered.Count, 4 ); r++ )
 			{
-				var me = am.GetExtAsset( first.File, mp );
-				if ( me.baseField == null ) { Console.WriteLine( $"    (unresolved fid{mp["m_FileID"].AsInt} pid{mp["m_PathID"].AsLong})" ); continue; }
-				var mat = me.baseField;
-				var sh = am.GetExtAsset( me.file, mat["m_Shader"] );
-				var shaderName = sh.baseField == null ? "?" : !sh.baseField["m_ParsedForm"].IsDummy ? sh.baseField["m_ParsedForm"]["m_Name"].AsString : sh.baseField["m_Name"].AsString;
-				Console.WriteLine( $"    material '{mat["m_Name"].AsString}' ({me.file.name}:{me.info.PathId}) shader='{shaderName}'" );
-				foreach ( var t in mat["m_SavedProperties"]["m_TexEnvs.Array"].Children )
-				{
-					var tp = t["second"]["m_Texture"];
-					var propName = t["first"].AsString;
-					if ( tp["m_PathID"].AsLong == 0 ) { Console.WriteLine( $"      {propName}: (none)" ); continue; }
-					var te = am.GetExtAsset( me.file, tp );
-					if ( te.baseField == null ) { Console.WriteLine( $"      {propName}: unresolved fid{tp["m_FileID"].AsInt} pid{tp["m_PathID"].AsLong}" ); continue; }
-					var tex = te.baseField;
-					var kind = (AssetClassID)te.info.TypeId;
-					if ( kind != AssetClassID.Texture2D ) { Console.WriteLine( $"      {propName}: '{tex["m_Name"].AsString}' is {kind}" ); continue; }
-					var img = tex["image data"].AsByteArray?.Length ?? 0;
-					var ts = tex["m_StreamData"];
-					var where = img > 0 ? $"inline {img} B" : $"stream {ts["path"].AsString}@{ts["offset"].AsULong}+{ts["size"].AsUInt}";
-					Console.WriteLine( $"      {propName}: '{tex["m_Name"].AsString}' fmt={tex["m_TextureFormat"].AsInt} {tex["m_Width"].AsInt}x{tex["m_Height"].AsInt} mips={tex["m_MipCount"].AsInt} {where}" );
-				}
+				var u = ordered[r];
+				Console.WriteLine( $"  [{r}] {u.Kind} in {u.File.name}{(r == pick ? "   <- mount picks this one" : "")}" );
+				foreach ( var mp in u.Mats ) DescribeMaterial( u.File, mp, "    " );
 			}
 		}
+}
+
+bool HasAnyTexture( AssetsFileInstance from, AssetTypeValueField matPtr )
+{
+	var me = am.GetExtAsset( from, matPtr );
+	return me.baseField != null && me.baseField["m_SavedProperties"]["m_TexEnvs.Array"].Children.Any( t => t["second"]["m_Texture"]["m_PathID"].AsLong != 0 );
+}
+
+string ExternalName( AssetsFileInstance from, int fileId )
+{
+	if ( fileId == 0 ) return $"{from.name} (self)";
+	var ex = from.file.Metadata.Externals;
+	return fileId >= 1 && fileId <= ex.Count ? $"externals[{fileId - 1}] = '{ex[fileId - 1].PathName}'" : $"fileId {fileId} out of range ({ex.Count} externals)";
+}
+
+void DescribeMaterial( AssetsFileInstance from, AssetTypeValueField mp, string ind )
+{
+	var fid = mp["m_FileID"].AsInt; var pid = mp["m_PathID"].AsLong;
+	var me = am.GetExtAsset( from, mp );
+	if ( me.baseField == null ) { Console.WriteLine( $"{ind}material PPtr(fileId={fid}, pathId={pid}) -> {ExternalName( from, fid )} -> UNRESOLVED" ); return; }
+	var mat = me.baseField;
+	var sh = am.GetExtAsset( me.file, mat["m_Shader"] );
+	var shaderName = sh.baseField == null ? "?" : !sh.baseField["m_ParsedForm"].IsDummy ? sh.baseField["m_ParsedForm"]["m_Name"].AsString : sh.baseField["m_Name"].AsString;
+	Console.WriteLine( $"{ind}material '{mat["m_Name"].AsString}' PPtr(fileId={fid}, pathId={pid}) -> {ExternalName( from, fid )} -> {me.file.name}:{me.info.PathId}  shader='{shaderName}'" );
+	foreach ( var t in mat["m_SavedProperties"]["m_TexEnvs.Array"].Children )
+	{
+		var tp = t["second"]["m_Texture"];
+		var tfid = tp["m_FileID"].AsInt; var tpid = tp["m_PathID"].AsLong;
+		var propName = t["first"].AsString;
+		if ( tpid == 0 ) continue;
+		var te = am.GetExtAsset( me.file, tp );
+		var head = $"{ind}  {propName}: PPtr(fileId={tfid}, pathId={tpid}) -> {ExternalName( me.file, tfid )}";
+		if ( te.baseField == null ) { Console.WriteLine( head + " -> UNRESOLVED" ); continue; }
+		var kind = (AssetClassID)te.info.TypeId;
+		if ( kind != AssetClassID.Texture2D ) { Console.WriteLine( $"{head} -> {te.file.name}:{te.info.PathId} is {kind}" ); continue; }
+		var tex = te.baseField;
+		int w = tex["m_Width"].AsInt, h = tex["m_Height"].AsInt, fmt = tex["m_TextureFormat"].AsInt, mips = Math.Max( 1, tex["m_MipCount"].AsInt );
+		var img = tex["image data"].AsByteArray?.Length ?? 0;
+		var ts = tex["m_StreamData"];
+		long dataLen = img > 0 ? img : ts["size"].AsUInt;
+		var where = img > 0 ? $"inline {img} B" : $"m_StreamData path='{ts["path"].AsString}' offset={ts["offset"].AsULong} size={ts["size"].AsUInt}";
+		Console.WriteLine( $"{head} -> {te.file.name}:{te.info.PathId} Texture2D '{tex["m_Name"].AsString}' fmt={fmt} {w}x{h} mips={mips} colorSpace={tex["m_ColorSpace"].AsInt} {where}" );
+		Console.WriteLine( $"{ind}      mount would: {MountVerdict( fmt, w, h, mips, dataLen, propName )}" );
+	}
+}
+
+// Mirrors UnityTextures.Create's decisions (format table, mip-chain size) without touching s&box.
+static string MountVerdict( int fmt, int w, int h, int mips, long len, string prop )
+{
+	var block = fmt switch { 10 or 26 => 8, 12 or 24 or 25 or 27 => 16, _ => 0 };
+	var supported = fmt is 10 or 12 or 24 or 25 or 26 or 27 or 4 or 14 or 5 or 3 or 1;
+	if ( !supported ) return $"THROW unsupported format {fmt}";
+	if ( len == 0 || w <= 0 || h <= 0 ) return "return null (no data) -> material gets Texture.White";
+	long Chain( int n ) { long t = 0; for ( var m = 0; m < n; m++ ) { long mw = Math.Max( 1, w >> m ), mh = Math.Max( 1, h >> m ); t += block > 0 ? ((mw + 3) / 4) * ((mh + 3) / 4) * block : mw * mh * (fmt == 3 ? 3 : fmt == 1 ? 1 : 4); } return t; }
+	var full = Chain( mips ); var top = Chain( 1 );
+	var note = fmt == 12 && prop.Contains( "Normal", StringComparison.OrdinalIgnoreCase ) ? " (normal map in DXT5 -> skipped as DXT5nm)" : "";
+	return len >= full ? $"upload {mips} mips ({full} B of {len}){note}" : len >= top ? $"upload mip 0 only (chain {full} > data {len}){note}" : $"THROW data {len} < one mip {top}";
 }
 
 byte[] ReadSide( string path, long offset, int size )
