@@ -29,8 +29,8 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 
 	const string RendererPrefix = "renderers/";
 
-	sealed record Placement( string Name, string ModelChild, Transform World );
-	sealed record LightInfo( string Name, int Type, Color Color, float Range, float SpotAngle, float InnerSpotAngle, Transform World );
+	sealed record Placement( string Name, string ModelChild, Transform World, bool Collides, bool Batched );
+	sealed record LightInfo( string Name, int Type, Color Color, float Range, float SpotAngle, float InnerSpotAngle, bool Shadows, Transform World );
 
 	protected override void BuildScene()
 	{
@@ -68,19 +68,26 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 			var go = Child( root, p.Name );
 			go.WorldTransform = p.World;
 			go.AddComponent<ModelRenderer>().Model = model;
-			var collider = go.AddComponent<ModelCollider>();
-			collider.Model = model;
-			collider.Static = true;
+			// Only objects that collided in Unity get a collider: decals, glass and trim stay walk-through.
+			if ( p.Collides )
+			{
+				var collider = go.AddComponent<ModelCollider>();
+				collider.Model = model;
+				collider.Static = true;
+			}
 		}
 
 		foreach ( var l in lights )
 		{
+			if ( l.Type is not (0 or 1 or 2) ) continue; // area/disc lights are baked-only in Unity
 			var go = Child( root, l.Name );
 			go.WorldTransform = l.World;
 			switch ( l.Type )
 			{
 				case 1: // directional
-					go.AddComponent<DirectionalLight>().LightColor = l.Color;
+					var sunLight = go.AddComponent<DirectionalLight>();
+					sunLight.LightColor = l.Color;
+					sunLight.Shadows = l.Shadows;
 					break;
 				case 0: // spot
 					var spot = go.AddComponent<SpotLight>();
@@ -88,11 +95,13 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 					spot.Radius = l.Range * UnityMeshLoader.MetresToInches;
 					spot.ConeOuter = l.SpotAngle * 0.5f;
 					spot.ConeInner = Math.Min( l.InnerSpotAngle, l.SpotAngle ) * 0.5f;
+					spot.Shadows = l.Shadows;
 					break;
 				case 2: // point
 					var point = go.AddComponent<PointLight>();
 					point.LightColor = l.Color;
 					point.Radius = l.Range * UnityMeshLoader.MetresToInches;
+					point.Shadows = l.Shadows;
 					break;
 			}
 		}
@@ -184,9 +193,12 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 		}
 
 		var worldCache = new Dictionary<long, (Transform World, bool Active)>();
+		var inProgress = new HashSet<long>();
 		(Transform World, bool Active) World( long transformId )
 		{
 			if ( worldCache.TryGetValue( transformId, out var cached ) ) return cached;
+			// A corrupt parent loop would recurse forever: treat the repeat as a root.
+			if ( !inProgress.Add( transformId ) ) return (Transform.Zero, false);
 			if ( !transforms.TryGetValue( transformId, out var t ) ) return (Transform.Zero, false);
 			var active = gameObjects.TryGetValue( t.GameObject, out var go ) && go.Active;
 			var result = (t.Local, active);
@@ -196,6 +208,7 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 				result = (Compose( parent.World, t.Local ), active && parent.Active);
 			}
 			worldCache[transformId] = result;
+			inProgress.Remove( transformId );
 			return result;
 		}
 
@@ -220,6 +233,7 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 				if ( mesh is null ) continue;
 
 				var (first, count) = StaticBatch( r );
+				var collides = HasCollider( inst, goId );
 				if ( count >= 0 )
 				{
 					// Combined mesh vertices are in world space: place at the batch root, or the origin.
@@ -236,7 +250,7 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 					child = $"{RendererPrefix}{_file}/{info.PathId}.vmdl";
 					childByKey[key] = child;
 				}
-				placements.Add( new Placement( NameOf( goId ), child, world ) );
+				placements.Add( new Placement( NameOf( goId ), child, world, collides, count >= 0 ) );
 			}
 			catch ( Exception e )
 			{
@@ -260,8 +274,10 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 				var intensity = l["m_Intensity"].AsFloat;
 				var color = new Color( c["r"].AsFloat, c["g"].AsFloat, c["b"].AsFloat ) * intensity;
 				var inner = l["m_InnerSpotAngle"];
+				var shadows = l["m_Shadows"];
+				var castsShadows = !shadows.IsDummy && shadows["m_Type"].AsInt != 0;
 				lights.Add( new LightInfo( NameOf( goId ), l["m_Type"].AsInt, color, l["m_Range"].AsFloat,
-					l["m_SpotAngle"].AsFloat, inner.IsDummy ? l["m_SpotAngle"].AsFloat * 0.8f : inner.AsFloat, world ) );
+					l["m_SpotAngle"].AsFloat, inner.IsDummy ? l["m_SpotAngle"].AsFloat * 0.8f : inner.AsFloat, castsShadows, world ) );
 			}
 			catch ( Exception e )
 			{
@@ -275,7 +291,8 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 			.Select( g => (Id: g.Key, g.Value.Name, Score: g.Value.Name.Contains( "player", StringComparison.OrdinalIgnoreCase ) || g.Value.Name.Contains( "start", StringComparison.OrdinalIgnoreCase ) ? 1 : 0) )
 			.OrderByDescending( c => c.Score )
 			.ToList();
-		var best = candidates.Where( c => c.Score == candidates.FirstOrDefault().Score ).Take( 16 );
+		var topScore = candidates.Count > 0 ? candidates[0].Score : 0;
+		var best = candidates.Where( c => c.Score == topScore ).Take( 16 );
 		foreach ( var c in best )
 		{
 			var (world, active) = WorldOfGo( c.Id );
@@ -283,10 +300,11 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 		}
 		if ( candidates.Count > 0 )
 			Host.Info( $"{_title}: spawn candidates: {string.Join( ", ", candidates.Take( 20 ).Select( c => c.Name ) )}" );
-		if ( spawns.Count == 0 && placements.Count > 0 )
+		var placed = placements.Where( p => !p.Batched ).ToList();
+		if ( spawns.Count == 0 && placed.Count > 0 )
 		{
-			// No marker: start above the middle of the level's objects.
-			var center = placements.Aggregate( Vector3.Zero, ( a, p ) => a + p.World.Position ) / placements.Count;
+			// No marker: start above the middle of the level's objects (batched ones all sit at the origin, so skip them).
+			var center = placed.Aggregate( Vector3.Zero, ( a, p ) => a + p.World.Position ) / placed.Count;
 			spawns.Add( ("Spawn (added)", new Transform( center + Vector3.Up * 200 )) );
 		}
 	}
@@ -307,6 +325,23 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 			return (meshFile.name, mesh.PathId);
 		}
 		return null;
+	}
+
+	/// <summary>Whether a GameObject had a Unity collider (Box, Sphere, Capsule or Mesh). Caller holds Gate.</summary>
+	bool HasCollider( AssetsFileInstance inst, long goId )
+	{
+		var go = Host.Assets.GetBaseField( inst, goId );
+		foreach ( var entry in go["m_Component.Array"].Children )
+		{
+			var ptr = entry["component"];
+			if ( ptr["m_FileID"].AsInt != 0 ) continue;
+			var info = inst.file.GetAssetInfo( ptr["m_PathID"].AsLong );
+			if ( info is null ) continue;
+			if ( info.TypeId is (int)AssetClassID.MeshCollider or (int)AssetClassID.BoxCollider
+				or (int)AssetClassID.SphereCollider or (int)AssetClassID.CapsuleCollider )
+				return true;
+		}
+		return false;
 	}
 
 	/// <summary>Renderer materials as (target file name, path id) so they resolve from anywhere. Caller holds Gate.</summary>

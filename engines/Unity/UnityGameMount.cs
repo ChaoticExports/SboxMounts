@@ -40,6 +40,8 @@ public abstract class UnityGameMount : BaseGameMount
 	/// <summary>Per-mount caches, cleared in Shutdown. Textures: guarded by Gate. Materials: main thread only.</summary>
 	internal readonly Dictionary<(string File, long PathId), Texture?> TextureCache = new();
 	internal readonly Dictionary<(string File, long PathId), Material> MaterialCache = new();
+	/// <summary>Decoded static-batch "Combined Mesh" data, shared by all its slices. Guarded by Gate.</summary>
+	internal readonly Dictionary<(string File, long PathId), UnityMeshData> CombinedMeshCache = new();
 
 	/// <summary>Mesh (file, path id) to the material lists of every renderer that draws it. Built on first use.</summary>
 	Dictionary<(string File, long PathId), List<List<AssetPPtr>>>? _meshMaterials;
@@ -170,7 +172,7 @@ public abstract class UnityGameMount : BaseGameMount
 		{
 			if ( !int.TryParse( inst.name.AsSpan( 5 ), out var index ) ) continue;
 			var sceneName = index < sceneNames.Count ? sceneNames[index] : inst.name;
-			context.Add( ResourceType.Scene, $"scenes/{Clean( sceneName )}.scene", new UnityLevelLoader( inst.name, $"{Title}: {sceneName}" ) );
+			context.Add( ResourceType.Scene, UniquePath( used, $"scenes/{Clean( sceneName )}", ".scene", index ), new UnityLevelLoader( inst.name, $"{Title}: {sceneName}" ) );
 			levels++;
 		}
 
@@ -210,6 +212,7 @@ public abstract class UnityGameMount : BaseGameMount
 			_resourceStreams.Clear();
 			_meshMaterials = null;
 			TextureCache.Clear();
+			CombinedMeshCache.Clear();
 		}
 		MaterialCache.Clear();
 	}

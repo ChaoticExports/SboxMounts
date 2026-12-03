@@ -57,21 +57,33 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 	protected override async Task<object> LoadAsync()
 	{
 		UnityMeshData data;
+		List<UnityMeshData.SubMesh> subMeshes;
 		UnityMeshData? collisionData = null;
 		List<AssetPPtr> materialPtrs;
 		lock ( Host.Gate )
 		{
 			var inst = Host.File( _file );
-			var field = Host.Assets.GetBaseField( inst, _pathId );
-			data = UnityMeshData.Read( Host, field );
-			materialPtrs = _materials ?? Host.MaterialsFor( inst, _pathId );
 			if ( _subMeshCount >= 0 )
 			{
-				data.SubMeshes = data.SubMeshes
+				// Static-batch slices share one big Combined Mesh: decode it once per mount, not once per slice.
+				// The cached data is shared, so the slice is taken into a local list and the cache never changes.
+				var key = (_file.ToLowerInvariant(), _pathId);
+				if ( !Host.CombinedMeshCache.TryGetValue( key, out var cached ) )
+					Host.CombinedMeshCache[key] = cached = UnityMeshData.Read( Host, Host.Assets.GetBaseField( inst, _pathId ) );
+				data = cached;
+				subMeshes = data.SubMeshes
 					.Where( sm => sm.Index >= _firstSubMesh && sm.Index < _firstSubMesh + _subMeshCount )
 					.Select( sm => sm with { Index = sm.Index - _firstSubMesh } )
 					.ToList();
+				if ( subMeshes.Count == 0 )
+					throw new InvalidDataException( $"{Path}: static batch slice {_firstSubMesh}+{_subMeshCount} has no submeshes" );
 			}
+			else
+			{
+				data = UnityMeshData.Read( Host, Host.Assets.GetBaseField( inst, _pathId ) );
+				subMeshes = data.SubMeshes;
+			}
+			materialPtrs = _materials ?? Host.MaterialsFor( inst, _pathId );
 
 			if ( _collisionFile is not null && _collisionPathId != 0 )
 			{
@@ -84,9 +96,9 @@ public class UnityMeshLoader : ResourceLoader<UnityGameMount>
 		var collisionVerts = new List<Vector3>();
 		var collisionIdx = new List<int>();
 
-		for ( var s = 0; s < data.SubMeshes.Count; s++ )
+		for ( var s = 0; s < subMeshes.Count; s++ )
 		{
-			var sub = data.SubMeshes[s];
+			var sub = subMeshes[s];
 			Material? material = null;
 			try
 			{
