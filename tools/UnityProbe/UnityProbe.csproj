@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Throwaway diagnostics: reads a Unity player build read-only with the vendored AssetsTools.NET. No s&box references. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CS8600;CS8602;CS8603;CS8604;CS8618;CS8625;CS0618;CS8765;CS8601;CS8714;CA2022</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\vendor\AssetsTools.NET\**\*.cs" LinkBase="AssetsTools.NET" />
+  </ItemGroup>
+</Project>
