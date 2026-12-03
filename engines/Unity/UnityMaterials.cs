@@ -7,7 +7,9 @@ namespace SboxMounts.Unity;
 /// <summary>
 /// Unity Material -> s&box material on the stock complex shader. Maps the common Standard/URP/HDRP property names;
 /// custom shaders (e.g. AllIn13DShader) fall back to whatever main texture and colour they expose.
-/// Not yet mapped: texture tiling/offset (m_Scale/m_Offset), alpha clip / transparency, smoothness from alpha.
+/// Transparent materials (URP _Surface 1, or a render queue of 3000+) turn on F_TRANSLUCENT with the colour's alpha as
+/// opacity; _AlphaClip turns on F_ALPHA_TEST at _Cutoff. The main texture's tiling/offset maps to g_vTexCoordScale/Offset.
+/// Not yet mapped: smoothness from alpha, emission.
 /// </summary>
 public static class UnityMaterials
 {
@@ -24,7 +26,8 @@ public static class UnityMaterials
 		.WithData( new byte[] { 128, 128, 255, 255 } )
 		.Finish());
 
-	sealed record Props( string Name, Texture? Color, Texture? Normal, Color Tint, float Roughness, float Metalness );
+	sealed record Props( string Name, Texture? Color, Texture? Normal, Color Tint, float Roughness, float Metalness,
+		bool Translucent, bool AlphaTest, float Cutoff, Vector2 TexScale, Vector2 TexOffset );
 
 	/// <summary>
 	/// Step 1 (any thread, under Gate): read properties and decode textures. Step 2 (main thread): create the material,
@@ -59,7 +62,22 @@ public static class UnityMaterials
 		material.Set( "g_tMetalness", Texture.White ); // scaled by g_flMetalness
 		material.Set( "g_tTintMask", Texture.White );
 		material.Set( "g_tSelfIllumMask", Texture.Black );
-		material.Set( "g_vColorTint", props.Tint );
+		material.Set( "g_vColorTint", props.Tint.WithAlpha( 1f ) );
+		material.Set( "g_vTexCoordScale", props.TexScale );
+		material.Set( "g_vTexCoordOffset", props.TexOffset );
+		if ( props.Translucent )
+		{
+			// complex.shader's opacity is the colour texture's alpha times g_flOpacityScale; Unity's is the tint's alpha
+			// times the texture's, so the tint alpha goes in the scale. Glass shouldn't block the sun either.
+			material.SetFeature( "F_TRANSLUCENT", 1 );
+			material.SetFeature( "F_DO_NOT_CAST_SHADOWS", 1 );
+			material.Set( "g_flOpacityScale", props.Tint.a );
+		}
+		else if ( props.AlphaTest )
+		{
+			material.SetFeature( "F_ALPHA_TEST", 1 );
+			material.Set( "g_flAlphaTestReference", props.Cutoff );
+		}
 		material.Set( "g_flRoughnessScaleFactor", props.Roughness );
 		material.Set( "g_flMetalness", props.Metalness );
 
@@ -76,8 +94,15 @@ public static class UnityMaterials
 		var saved = mat["m_SavedProperties"];
 
 		var textures = new Dictionary<string, AssetPPtr>( StringComparer.Ordinal );
+		var tiling = new Dictionary<string, (Vector2 Scale, Vector2 Offset)>( StringComparer.Ordinal );
 		foreach ( var pair in saved["m_TexEnvs.Array"].Children )
-			textures[pair["first"].AsString] = AssetPPtr.FromField( pair["second"]["m_Texture"] );
+		{
+			var env = pair["second"];
+			textures[pair["first"].AsString] = AssetPPtr.FromField( env["m_Texture"] );
+			tiling[pair["first"].AsString] = (
+				new Vector2( env["m_Scale"]["x"].AsFloat, env["m_Scale"]["y"].AsFloat ),
+				new Vector2( env["m_Offset"]["x"].AsFloat, env["m_Offset"]["y"].AsFloat ));
+		}
 
 		var colors = new Dictionary<string, Color>( StringComparer.Ordinal );
 		foreach ( var pair in saved["m_Colors.Array"].Children )
@@ -94,17 +119,32 @@ public static class UnityMaterials
 		var smoothness = floats.TryGetValue( "_Smoothness", out var sm ) ? sm : floats.TryGetValue( "_Glossiness", out var gl ) ? gl : 0.3f;
 		var metal = floats.TryGetValue( "_Metallic", out var mt ) ? mt : 0f;
 
+		// URP/Synty transparent surface, or a custom queue in Unity's Transparent range (3000-4999).
+		var queue = mat["m_CustomRenderQueue"].IsDummy ? -1 : mat["m_CustomRenderQueue"].AsInt;
+		var translucent = (floats.TryGetValue( "_Surface", out var surface ) && surface >= 0.5f) || queue is >= 3000 and < 5000;
+		var alphaTest = floats.TryGetValue( "_AlphaClip", out var clip ) && clip >= 0.5f;
+		var cutoff = floats.TryGetValue( "_Cutoff", out var co ) ? co : 0.5f;
+
+		var color = FindTexture( host, inst, textures, ColorTextures, false, out var colorName );
+		var (texScale, texOffset) = colorName is not null && tiling.TryGetValue( colorName, out var t ) ? t : (Vector2.One, Vector2.Zero);
+
 		return new Props(
 			mat["m_Name"].AsString,
-			FindTexture( host, inst, textures, ColorTextures, false ),
-			FindTexture( host, inst, textures, NormalTextures, true ),
+			color,
+			FindTexture( host, inst, textures, NormalTextures, true, out _ ),
 			tint,
 			Math.Clamp( 1f - smoothness, 0f, 1f ),
-			Math.Clamp( metal, 0f, 1f ) );
+			Math.Clamp( metal, 0f, 1f ),
+			translucent,
+			alphaTest,
+			Math.Clamp( cutoff, 0f, 1f ),
+			texScale,
+			texOffset );
 	}
 
-	static Texture? FindTexture( UnityGameMount host, AssetsFileInstance from, Dictionary<string, AssetPPtr> textures, string[] names, bool normalMap )
+	static Texture? FindTexture( UnityGameMount host, AssetsFileInstance from, Dictionary<string, AssetPPtr> textures, string[] names, bool normalMap, out string? found )
 	{
+		found = null;
 		foreach ( var n in names )
 		{
 			if ( !textures.TryGetValue( n, out var p ) || p.PathId == 0 ) continue;
@@ -112,7 +152,7 @@ public static class UnityMaterials
 			if ( file is null ) continue;
 			var info = file.file.GetAssetInfo( p.PathId );
 			if ( info is null || info.TypeId != (int)AssetClassID.Texture2D ) continue;
-			if ( host.GetTexture( file, p.PathId, normalMap ) is { } texture ) return texture;
+			if ( host.GetTexture( file, p.PathId, normalMap ) is { } texture ) { found = n; return texture; }
 		}
 		return null;
 	}
