@@ -27,15 +27,11 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 	public static void Toggle( int on )
 	{
 		_enabled = on != 0;
-		var camera = Game.ActiveScene?.Camera;
-		var count = Game.ActiveScene?.GetAllComponents<ParadoxCellShade>().Count() ?? 0;
-		CelLog.Info( $"Paradox cel shading {(_enabled ? "on" : "off")} (camera {(camera.IsValid() ? camera.GameObject.Name : "none")}, {count} passes in the scene, ran {_logged})" );
-		// Also attach it here, for a scene where the level's attacher isn't running.
-		if ( _enabled && count == 0 && camera.IsValid() )
-		{
-			camera.GameObject.Components.Create<ParadoxCellShade>();
-			CelLog.Info( $"The Paradox Project: cel shading added to camera '{camera.GameObject.Name}' by paradox_cellshade" );
-		}
+		CelLog.Info( $"Paradox cel shading {(_enabled ? "on" : "off")}" );
+		// Also nudge the level's attacher (if this is a Paradox level with the shader deployed).
+		if ( _enabled )
+			foreach ( var attach in Game.ActiveScene?.GetAllComponents<ParadoxCellShadeAttach>() ?? [] )
+				attach.Ensure( "paradox_cellshade" );
 	}
 
 	internal static void Info( string message ) => CelLog.Info( message );
@@ -105,12 +101,27 @@ public sealed class ParadoxCellShadeAttach : Component
 
 	protected override void OnStart() => ParadoxCellShade.Info( $"The Paradox Project: cel shading attacher running in '{Scene?.Name}'" );
 
-	protected override void OnUpdate()
+	bool _reported;
+
+	protected override void OnUpdate() => Ensure( "level" );
+
+	/// <summary>Puts a pass on the main camera if it has none. Logs once what it found when it can't.</summary>
+	internal void Ensure( string by )
 	{
 		var camera = Scene.Camera;
-		if ( !camera.IsValid() || camera.GameObject.Components.Get<ParadoxCellShade>( true ) is not null ) return;
+		if ( !camera.IsValid() ) camera = Game.ActiveScene?.Camera;
+		var existing = camera.IsValid() ? camera.GameObject.Components.Get<ParadoxCellShade>( true ) : null;
+		if ( !camera.IsValid() || existing is not null )
+		{
+			if ( !_reported )
+			{
+				_reported = true;
+				ParadoxCellShade.Info( $"The Paradox Project: cel shading not added ({by}): camera {(camera.IsValid() ? camera.GameObject.Name : "none")}, existing pass {(existing is null ? "none" : $"enabled {existing.Enabled}")}" );
+			}
+			return;
+		}
 		_added = camera.GameObject.Components.Create<ParadoxCellShade>();
-		ParadoxCellShade.Info( $"The Paradox Project: cel shading added to camera '{camera.GameObject.Name}'" );
+		ParadoxCellShade.Info( $"The Paradox Project: cel shading added to camera '{camera.GameObject.Name}' ({by})" );
 	}
 
 	protected override void OnDestroy()
