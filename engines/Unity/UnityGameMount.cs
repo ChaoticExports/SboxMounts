@@ -40,6 +40,8 @@ public abstract class UnityGameMount : BaseGameMount
 	/// <summary>Per-mount caches, cleared in Shutdown. Textures: guarded by Gate. Materials: main thread only.</summary>
 	internal readonly Dictionary<(string File, long PathId), Texture?> TextureCache = new();
 	internal readonly Dictionary<(string File, long PathId), Material> MaterialCache = new();
+	/// <summary>Unity m_TextureFormat of each decoded Texture2D (12 = DXT5, DXT5nm for normal maps). Guarded by Gate.</summary>
+	internal readonly Dictionary<(string File, long PathId), int> TextureFormats = new();
 	/// <summary>Decoded static-batch "Combined Mesh" data, shared by all its slices. Guarded by Gate.</summary>
 	internal readonly Dictionary<(string File, long PathId), UnityMeshData> CombinedMeshCache = new();
 
@@ -224,13 +226,14 @@ public abstract class UnityGameMount : BaseGameMount
 			_resourceStreams.Clear();
 			_meshMaterials = null;
 			TextureCache.Clear();
+			TextureFormats.Clear();
 			CombinedMeshCache.Clear();
 		}
 		MaterialCache.Clear();
 	}
 
 	/// <summary>Decode a Texture2D once per mount and share it between materials and direct spawns. Caller holds Gate.</summary>
-	internal Texture? GetTexture( AssetsFileInstance inst, long pathId, bool normalMap = false )
+	internal Texture? GetTexture( AssetsFileInstance inst, long pathId )
 	{
 		var key = (inst.name.ToLowerInvariant(), pathId);
 		if ( TextureCache.TryGetValue( key, out var cached ) ) return cached;
@@ -238,7 +241,8 @@ public abstract class UnityGameMount : BaseGameMount
 		try
 		{
 			var field = Assets.GetBaseField( inst, pathId );
-			texture = UnityTextures.Create( this, field, $"{Ident}/{inst.name}/{pathId}", normalMap );
+			TextureFormats[key] = field["m_TextureFormat"].AsInt;
+			texture = UnityTextures.Create( this, field, $"{Ident}/{inst.name}/{pathId}" );
 		}
 		catch ( Exception e )
 		{

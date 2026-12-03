@@ -10,6 +10,7 @@
 extracted/
 dumps/
 # Build output
+*.shader_c
 bin/
 obj/
 *.user

@@ -11,6 +11,7 @@
     <MountFolderName>ParadoxProject</MountFolderName>
     <SboxDir Condition="'$(SboxDir)' == ''">D:\SteamLibrary\steamapps\common\sbox</SboxDir>
     <DeployToSbox Condition="'$(DeployToSbox)' == ''">true</DeployToSbox>
+    <CompileShaders Condition="'$(CompileShaders)' == ''">true</CompileShaders>
   </PropertyGroup>
 
   <!-- REQUIRED: s&box skips mount DLLs without an Ident AssemblyMetadata. -->
@@ -42,5 +43,11 @@
 
   <Target Name="DeployMount" AfterTargets="Build" Condition="'$(DeployToSbox)' == 'true'">
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(SboxDir)\mounts\$(MountFolderName)" />
+  </Target>
+
+  <!-- The Unity base's own shaders (engines/Unity/Shaders): compiled with s&box's ShaderCompiler, served from the
+       mount's Assets\shaders. Without them materials fall back to complex.shader. -p:CompileShaders=false skips. -->
+  <Target Name="DeployShaders" AfterTargets="DeployMount" Condition="'$(DeployToSbox)' == 'true' And '$(CompileShaders)' == 'true'">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\tools\compile-shaders.ps1&quot; -Engine &quot;$(SboxDir)&quot; -Mount &quot;$(MountFolderName)&quot; -OutDir &quot;$(SboxDir)\mounts\$(MountFolderName)\Assets\shaders&quot;" />
   </Target>
 </Project>

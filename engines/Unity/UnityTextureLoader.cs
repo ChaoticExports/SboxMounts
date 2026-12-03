@@ -28,7 +28,7 @@ public class UnityTextureLoader : ResourceLoader<UnityGameMount>
 public static class UnityTextures
 {
 	/// <summary>Build a texture from a Texture2D base field. Caller holds the mount's Gate.</summary>
-	public static Texture? Create( UnityGameMount host, AssetTypeValueField tex, string name, bool normalMap = false )
+	public static Texture? Create( UnityGameMount host, AssetTypeValueField tex, string name )
 	{
 		var width = tex["m_Width"].AsInt;
 		var height = tex["m_Height"].AsInt;
@@ -43,10 +43,8 @@ public static class UnityTextures
 		if ( width <= 0 || height <= 0 || data.Length == 0 )
 			return null;
 
-		// Unity desktop normal maps are DXT5nm (X in alpha, Y in green). s&box wants RGB tangent-space normals,
-		// so using them as-is gives broken lighting. Skip until a BC3 decode + repack is added.
-		if ( normalMap && unityFormat == 12 )
-			throw new NotSupportedException( $"{name}: DXT5nm normal maps need repacking (not implemented yet)" );
+		// Unity desktop normal maps are DXT5nm (X in alpha, Y in green). They pass through untouched: the mount's own
+		// shaders decode them like Unity's UnpackNormalmapRGorAG, and the complex.shader fallback skips them.
 
 		ImageFormat format;
 		switch ( unityFormat )
