@@ -110,11 +110,13 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 					{
 						// s&box doesn't scale sphere/capsule positions and only scales the radius by x, so bake the
 						// object's scale in (Unity rule: radius scales by the largest scale across the shape) and
-						// leave the collider object unscaled. Abs handles mirrored objects.
+						// leave the collider object unscaled. Offsets take the signed scale (a mirrored object mirrors them);
+						// the radius takes the abs scale.
+						var signed = c.World.Scale;
 						var sc = new Vector3( Math.Abs( c.World.Scale.x ), Math.Abs( c.World.Scale.y ), Math.Abs( c.World.Scale.z ) );
 						go.WorldTransform = new Transform( c.World.Position, c.World.Rotation );
-						var a = c.A * sc;
-						var b = c.B * sc;
+						var a = c.A * signed;
+						var b = c.B * signed;
 						var axis = (c.B - c.A).Normal;
 						float radiusScale = c.Kind == 2 || axis.Length < 0.5f
 							? Math.Max( sc.x, Math.Max( sc.y, sc.z ) )
@@ -127,7 +129,7 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 						{
 							// Spheres, and capsules with no straight part.
 							var sphere = go.AddComponent<SphereCollider>();
-							sphere.Center = c.Kind == 2 ? c.Center * sc : (a + b) * 0.5f;
+							sphere.Center = c.Kind == 2 ? c.Center * signed : (a + b) * 0.5f;
 							sphere.Radius = radius;
 							sphere.Static = true;
 						}
