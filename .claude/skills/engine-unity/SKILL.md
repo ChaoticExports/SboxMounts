@@ -31,6 +31,7 @@ Vendor **AssetsTools.NET** (MIT) source into the mount (only the reader parts + 
 - Class database: use the AssetRipper/Tpk nightly `lz4.tpk` (see `vendor/Tpk/README.md`); UABEA's bundled tpk is too old for Unity 6000.6+. Re-download when a game's Unity version is newer than the tpk covers.
 - `Mount` can't be `async` (MountContext is a ref struct). Index synchronously; it took <1 s for 5.8k meshes.
 - Shared helpers can't call `Log` directly (protected on the mount): use the mount's `Warning(...)` forwarder.
+- A screen pass (`BasePostProcess`) only renders on the camera's GameObject: add it from a level component that implements `Sandbox.Internal.IUpdateSubscriber` (see `mount-new-game/SKILL.md`, Gameplay in a mount). Both were missed on the Paradox cel pass.
 - `Material.Create` / `Material.Load` / mesh buffers must run on the main thread: `if ( !ThreadSafe.IsMainThread ) await GameTask.MainThread();`.
 - DXT5nm normal maps (X in alpha): decode in our own shaders (x = r * a, y = g); complex.shader can't, so the fallback skips them.
 - Mip chains are largest-first in Unity; s&box wants smallest-first (reverse them, as the engine's DDS loader does). Passing them through renders atlases as grey mush.

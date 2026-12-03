@@ -1,6 +1,6 @@
 # Retro: The Paradox Project: the game's own shaders and cel look
 
-Date: 2026-12-03 / Model: Claude (code; builds, shader compiles and deploys on Dylan's PC) / Outcome: success. Unity material shaders and the cel-shading screen pass render in game (PR #15 merged). The fix so the cel pass attaches by itself and the tuning checks are in PR #18.
+Date: 2026-12-03 / Model: Claude Opus 5.5 (code; builds, shader compiles and deploys on Dylan's PC) / Outcome: success. Unity material shaders and the cel-shading screen pass render in game (PR #15 merged). The fix so the cel pass attaches by itself and the tuning checks are in PR #18.
 
 ## What we tried
 - A shader census of the build: renderer slots per shader. Synty Generic leads with about 10k slots, followed by Synty Foliage, URP Lit, Synty PolygonShader and URP Unlit.
