@@ -12,7 +12,6 @@ namespace SboxMounts.ParadoxProject.Echo;
 /// Single player, movement only for now: taped interactions (pickups, buttons, shooting) and world reset come next.
 /// Added to every Paradox level by the mount; paradox_echo adds it to any other map.
 /// </summary>
-[Expose]
 public sealed class EchoDirector : Component
 {
 	/// <summary>Cycle length; the shipped game uses 300 s.</summary>
@@ -173,7 +172,7 @@ public sealed class EchoDirector : Component
 	{
 		var scene = Game.ActiveScene;
 		if ( scene is null ) return;
-		if ( scene.GetAllComponents<EchoDirector>().Any() ) { Log.Info( "The echo loop is already running here." ); return; }
+		if ( scene.GetAllComponents<EchoDirector>().Any() ) { Sandbox.Internal.GlobalGameNamespace.Log.Info( "The echo loop is already running here." ); return; }
 		var go = scene.CreateObject( true );
 		go.Name = "Echo Director";
 		go.AddComponent<EchoDirector>();

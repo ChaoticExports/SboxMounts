@@ -1,4 +1,5 @@
 using Sandbox;
+using Sandbox.Citizen;
 
 namespace SboxMounts.ParadoxProject.Echo;
 
@@ -6,7 +7,6 @@ namespace SboxMounts.ParadoxProject.Echo;
 /// An echo: a deterministic replay of one recorded cycle (no AI), like the Paradox EchoActor.
 /// Drives a citizen body (the player's own model and clothing) through the tape's movement.
 /// </summary>
-[Expose]
 public sealed class EchoGhost : Component
 {
 	public EchoTape Tape { get; set; }

@@ -16,7 +16,7 @@ public class ParadoxProjectMount : UnityGameMount
 	protected override string DataFolder => "TheParadoxProject_Data";
 
 	/// <summary>Every Paradox level runs the echo loop.</summary>
-	protected override void OnLevelBuilt( GameObject root, string levelFile )
+	protected internal override void OnLevelBuilt( GameObject root, string levelFile )
 	{
 		var echo = new GameObject( true, "Echo Director" );
 		echo.Parent = root;
