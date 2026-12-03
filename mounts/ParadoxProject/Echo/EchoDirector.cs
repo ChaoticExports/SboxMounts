@@ -1,4 +1,5 @@
 using Sandbox;
+using Sandbox.Npcs;
 
 namespace SboxMounts.ParadoxProject.Echo;
 
@@ -315,11 +316,17 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		_hadWeapon = holding;
 	}
 
-	/// <summary>Removable props the Sandbox spawners make (root objects tagged "removable" with a Prop).</summary>
-	IEnumerable<GameObject> RemovableProps() => Scene.GetAllComponents<Prop>()
-		.Select( p => p.GameObject.Root )
-		.Where( g => g.IsValid() && g != GameObject && g.Tags.Has( RemovableTag ) )
+	/// <summary>
+	/// What the Sandbox spawners make: root objects tagged "removable" with a Prop (props, ragdolls) or a BaseNpc (NPCs from
+	/// the entity spawner). Death corpses are tagged "removable" too but also "ragdoll": those are leftovers that the reset
+	/// clears (<see cref="IsDebris"/>), not spawns; the echo's copy of the NPC makes its own corpse when it dies again.
+	/// </summary>
+	IEnumerable<GameObject> RemovableProps() => Scene.GetAllComponents<Prop>().Select( p => p.GameObject.Root )
+		.Concat( Scene.GetAllComponents<BaseNpc>().Select( n => n.GameObject.Root ) )
+		.Where( g => g.IsValid() && g != GameObject && g.Tags.Has( RemovableTag ) && !g.Tags.Has( "ragdoll" ) )
 		.Distinct();
+
+	static bool IsNpc( GameObject go ) => go.Components.Get<BaseNpc>( FindMode.EverythingInSelfAndDescendants ) is not null;
 
 	/// <summary>Tape every new removable prop as the player's spawn, with a disabled copy to re-create it from.</summary>
 	void TapeSpawns()
@@ -522,7 +529,10 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		for ( int i = 0; i < _worldSnapshot.Count; i++ )
 		{
 			var (live, at, template) = _worldSnapshot[i];
-			if ( !live.IsValid() )
+			// An NPC can't be put back by moving it (health, AI state, its target), so it's replaced by a fresh copy.
+			var replace = live.IsValid() && template.IsValid() && IsNpc( live );
+			if ( replace ) live.Destroy();
+			if ( replace || !live.IsValid() )
 			{
 				if ( template.IsValid() && Restore( template, at ) is { } again ) live = again;
 				else continue;

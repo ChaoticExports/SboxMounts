@@ -25,6 +25,8 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 	LineRenderer? _beam;
 	readonly List<Vector3> _beamPoints = new();
 	int _nextAction;
+	(string, int)? _toolHold;
+	(string, int) _appliedHold = ("none", 0);
 	Ray? _shotAim;
 	EchoTape.Sample _pose;
 
@@ -63,15 +65,15 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 		_anim = AddComponent<CitizenAnimationHelper>();
 		_anim.Target = _body;
 
-		// A body: the player bumps into it, props bounce off it, and bullets hit it (moved by transform, so keyframed).
+		// A body: the player bumps into it, props bounce off it, and bullets hit it.
+		// No Rigidbody on purpose: a non-static collider on its own gets a keyframed body that the physics step moves to
+		// the transform *with velocity* (Collider.UpdateKeyframeTransform), so a walking echo kicks a ball like the player.
+		// A Rigidbody (even with motion off) is teleported on every transform change instead: zero velocity, no push.
 		_collider = AddComponent<CapsuleCollider>();
 		_collider.Start = Vector3.Up * 16f;
 		_collider.End = Vector3.Up * 56f;
 		_collider.Radius = 16f;
 		_collider.Static = false;
-		// Kinematic: driven by the tape, but it still shoves the dynamic props it walks into.
-		var rb = AddComponent<Rigidbody>();
-		rb.MotionEnabled = false;
 
 		_inventory = AddComponent<BaseInventoryComponent>();
 		// Left on automatic pumping, the inventory would run the active weapon's OnControl, which reads the real
@@ -107,7 +109,7 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 			if ( !_finished ) { _finished = true; GameObject.Enabled = false; }
 			return;
 		}
-		if ( _finished ) { _finished = false; GameObject.Enabled = true; }
+		if ( _finished ) { _finished = false; GameObject.Enabled = true; _appliedHold = ("", -1); } // re-enabled body: pose again
 
 		_pose = Tape.At( time );
 		var top = Vector3.Up * (_pose.Ducking ? 36f : 56f);
@@ -120,6 +122,7 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 		_anim.IsGrounded = _pose.Grounded;
 		_anim.DuckLevel = _pose.Ducking ? 1f : 0f;
 		_anim.WithLook( _pose.Look.Forward );
+		UpdateHold();
 
 		while ( _nextAction < Tape.Actions.Count && Tape.Actions[_nextAction].Time <= time )
 		{
@@ -165,6 +168,7 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 					_shotAim = action.Aim;
 					try { if ( primary ) weapon.FirePrimary( GameObject ); else weapon.FireSecondary( GameObject ); }
 					finally { _shotAim = null; }
+					SetParameter( "b_attack", true ); // the recoil gesture the player's body plays
 					break;
 				}
 		}
@@ -178,7 +182,7 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 	{
 		if ( _toolModel.IsValid() ) _toolModel!.Destroy();
 		_toolModel = null;
-		_anim.HoldType = CitizenAnimationHelper.HoldTypes.None;
+		_toolHold = null;
 		if ( prefabPath is null ) return;
 
 		var prefab = GameObject.GetPrefab( prefabPath );
@@ -188,7 +192,62 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 		var parent = _body.GetBoneObject( weapon.HoldBone ) ?? GameObject;
 		_toolModel = model.Clone( new CloneConfig { Parent = parent, StartEnabled = true, Transform = global::Transform.Zero } );
 		_toolModel.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
-		_anim.HoldType = CitizenAnimationHelper.HoldTypes.Pistol;
+		_toolHold = (HoldOption( weapon.HoldType, weapon.HoldFallback, "physgun" ), (int)weapon.Handedness);
+	}
+
+	/// <summary>
+	/// Pose the body for what's in hand, as the player's body is posed (PlayerController.UpdateWeaponHold). The engine
+	/// only does this for a player holder, so a weapon held by the echo would otherwise hang at its side.
+	/// </summary>
+	void UpdateHold()
+	{
+		var hold = _inventory.ActiveItem is BaseCombatWeapon weapon && weapon.IsValid()
+			? (HoldOption( weapon.HoldType, weapon.HoldFallback, "pistol" ), (int)weapon.Handedness)
+			: _toolHold ?? ("none", 0);
+		if ( hold == _appliedHold ) return;
+		_appliedHold = hold;
+		SetParameter( "holdtype", hold.Item1 );
+		SetParameter( "holdtype_handedness", hold.Item2 );
+	}
+
+	/// <summary>
+	/// The citizen graph's holdtype option for a weapon's HoldType/HoldFallback (a copy of the engine's internal
+	/// CitizenHoldTypes mapping), or <paramref name="otherwise"/> when neither names one.
+	/// </summary>
+	internal static string HoldOption( string? holdType, string? fallback, string otherwise ) =>
+		CitizenHold( holdType ) ?? CitizenHold( fallback ) ?? otherwise;
+
+	static string? CitizenHold( string? hold ) => hold?.ToLowerInvariant() switch
+	{
+		"none" or "pistol" or "rifle" or "shotgun" or "holditem" or "melee_punch" or "melee_weapons" or "rpg" or "physgun" => hold.ToLowerInvariant(),
+		"pistol_two_handed" or "dual_pistols" or "throwable" => "pistol",
+		"smg" => "rifle",
+		"shoulder" => "rpg",
+		"melee" or "melee_two_handed" or "knife" => "melee_weapons",
+		"fists" => "melee_punch",
+		"item" => "holditem",
+		"tool" => "physgun",
+		_ => null
+	};
+
+	/// <summary>Set an animgraph parameter on the body, whichever graph system the model uses.</summary>
+	void SetParameter( string name, object value )
+	{
+		if ( !_body.IsValid() ) return;
+		if ( _body.Animation.Graph is not null )
+		{
+			var p = _body.Animation.Parameters;
+			_ = value switch { bool b => p.TrySet( name, b ), int i => p.TrySet( name, i ), string s => p.TrySet( name, s ), _ => false };
+			return;
+		}
+#pragma warning disable CS0618 // the citizen model still runs the AnimGraph1 graph that CitizenAnimationHelper drives
+		switch ( value )
+		{
+			case bool b: _body.Set( name, b ); break;
+			case int i: _body.Set( name, i ); break;
+			case string s: _body.Set( name, s ); break;
+		}
+#pragma warning restore CS0618
 	}
 
 	/// <summary>The physgun beam while the echo's run was carrying something with it; null hides it.</summary>
@@ -231,7 +290,6 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 		ShowTool( null );
 		SetBeam( null );
 		_collider.Enabled = false;
-		if ( Components.Get<Rigidbody>() is { } root ) root.Enabled = false;
 		_anim.Enabled = false;
 		var physics = AddComponent<ModelPhysics>();
 		physics.Renderer = _body;
