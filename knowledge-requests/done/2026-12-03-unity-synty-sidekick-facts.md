@@ -16,3 +16,5 @@ s&box facts:
 - The mounts tab tree comes from resource paths, so `models/<category>/<name>.vmdl` gives spawn menu folders.
 - `ModelBuilder.AddCollisionHull/Mesh` only record shapes; hulls are cooked in `Create()`, so a try/catch around AddCollisionHull can't catch degenerate hulls. `AddCollisionMesh` can't be simulated: don't give such models mass.
 - The mounts tab preview bake loads every listed model (1,604 "still alive" at shutdown), so hiding parts matters for memory.
+
+Outcome: edited — Synty/Sidekick facts went to the new knowledge/engines/unity.md (not one game), counts to the Paradox file, s&box facts to sbox-mount-api.md; DeveloperOnly filter and collision cooking checked in source.

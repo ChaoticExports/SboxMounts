@@ -12,3 +12,5 @@ s&box:
 - Sandbox `MountSpawner` adds a BoxCollider + Rigidbody when a model has no physics parts.
 
 Paradox Project: only build scene is level0 = Assets/Paradox/Scenes/FacilityDraft3.unity: 15,848 active renderers (314 static-batched), 277 active lights (96 baked-only), PlayerSpawn marker. Echo system source: Assets/Paradox/Runtime/{Timeline,Echo,Performance}; cycle 300 s.
+
+Outcome: accepted — SceneLoader, ResolveChild, Model.Load main-thread/RunBlocking, DDS mip reversal, AddTypeAssembly and MountSpawner checked in sbox-public main; level stats taken from UnityProbe (c69c3eb).

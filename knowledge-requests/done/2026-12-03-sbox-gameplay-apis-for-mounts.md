@@ -12,3 +12,5 @@ Gameplay code in a mount:
 - Sandbox gamemode spawns props as root `GameObject`s tagged `removable` with a `Prop` (and a BoxCollider + Rigidbody when the model has no physics). Its ISpawnEvents/IUndoEvents live in the sandbox package, so a mount must watch the scene instead.
 - No public `GameObject.Deserialize(JsonObject)`: keep disabled clones (`Clone(new CloneConfig { StartEnabled = false })`) to re-create objects later.
 - Logging: a named `Sandbox.Diagnostics.Logger` writes to `<sbox>\logs\` under its name, which is how playtests were read without asking Dylan.
+
+Outcome: edited — new file sbox-gameplay-in-mounts.md; corrected: GameObject.Deserialize(JsonObject) is public in sbox-public main (undocumented, so absent from the XML); Logger writes to logs/<app>.log tagged by name, not a per-logger file.
