@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>package.local.paradoxproject</AssemblyName>
+    <RootNamespace>SboxMounts.ParadoxProject</RootNamespace>
+    <TargetFramework>net10.0</TargetFramework>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NoWarn>$(NoWarn);CS8600;CS8602;CS8603;CS8604;CS8618;CS8625;CS0618;CS0168;CS0219</NoWarn>
+    <MountFolderName>ParadoxProject</MountFolderName>
+    <SboxDir Condition="'$(SboxDir)' == ''">D:\SteamLibrary\steamapps\common\sbox</SboxDir>
+    <DeployToSbox Condition="'$(DeployToSbox)' == ''">true</DeployToSbox>
+  </PropertyGroup>
+
+  <!-- REQUIRED: s&box skips mount DLLs without an Ident AssemblyMetadata. -->
+  <ItemGroup>
+    <AssemblyMetadata Include="Ident" Value="local.paradoxproject" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Sandbox.Engine"><HintPath>$(SboxDir)\bin\managed\Sandbox.Engine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Sandbox.System"><HintPath>$(SboxDir)\bin\managed\Sandbox.System.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Sandbox.Filesystem"><HintPath>$(SboxDir)\bin\managed\Sandbox.Filesystem.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Sandbox.Mounting"><HintPath>$(SboxDir)\bin\managed\Sandbox.Mounting.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- Shared Unity engine code + vendored AssetsTools.NET (MIT) as source: s&box loads only this one DLL. -->
+  <ItemGroup>
+    <Compile Include="..\..\engines\Unity\**\*.cs" LinkBase="Unity" />
+    <Compile Include="..\..\vendor\AssetsTools.NET\**\*.cs" LinkBase="AssetsTools.NET" />
+  </ItemGroup>
+
+  <!-- Unity type database for stripped type trees (AssetRipper Tpk / UABEA classdata.tpk). Fetched locally, see vendor/Tpk/README.md. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\vendor\Tpk\classdata.tpk" LogicalName="classdata.tpk" Condition="Exists('..\..\vendor\Tpk\classdata.tpk')" />
+  </ItemGroup>
+
+  <Target Name="WarnNoTpk" BeforeTargets="Build" Condition="!Exists('..\..\vendor\Tpk\classdata.tpk')">
+    <Warning Text="vendor\Tpk\classdata.tpk is missing: the mount will build but can't read assets. See vendor\Tpk\README.md." />
+  </Target>
+
+  <Target Name="DeployMount" AfterTargets="Build" Condition="'$(DeployToSbox)' == 'true'">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(SboxDir)\mounts\$(MountFolderName)" />
+  </Target>
+</Project>

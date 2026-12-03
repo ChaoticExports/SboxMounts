@@ -15,7 +15,7 @@ Vendor **AssetsTools.NET** (MIT) source into the mount (only the reader parts + 
 | Unity | s&box | Notes |
 |---|---|---|
 | Texture2D | `Texture.Create(...).WithData` | Data in `.resS` via `m_StreamData`. BC1/3/4/5/7 pass through; ETC/ASTC (mobile) need CPU decode; RGBA32 direct. Crunched textures need a crunch decoder. |
-| Mesh | `Model.Builder` + `Mesh` | Unpack `m_VertexData` channels/streams; handle 16/32-bit indices, submeshes = material slots. Convert Y-up LH metres → Z-up RH inches: (x, y, z) → (z, -x, y) × 39.37, flip winding. Verify against one known prop. |
+| Mesh | `Model.Builder` + `Mesh` | Unpack `m_VertexData` channels/streams; handle 16/32-bit indices, submeshes = material slots. Convert Y-up LH metres → Z-up inches: (x, y, z) → (z, -x, y) × 39.37, swap winding (Unity front faces are clockwise, s&box counter-clockwise). **No V flip**: texture bytes and UVs both pass through. Verify against one known prop. |
 | Material | stock complex shader | `_MainTex`/`_BaseMap`, `_Color`, `_BumpMap`, `_MetallicGlossMap`, `_Metallic`, `_Glossiness`/`_Smoothness`, `_EmissionMap`. Custom shaders: approximate. |
 | SkinnedMeshRenderer + bones | bones via `AddBone`, skin weights on mesh | Bind poses from `m_BindPose`. |
 | AudioClip | `SoundFile`/`SoundStream` | `.resource` holds FSB5 (usually Vorbis). Decode to PCM. |
@@ -28,6 +28,12 @@ Vendor **AssetsTools.NET** (MIT) source into the mount (only the reader parts + 
 3. Register every Mesh as `models/<name>.vmdl`, every Texture2D as `textures/<name>.vtex`.
 
 ## Pitfalls
+- Class database: use the AssetRipper/Tpk nightly `lz4.tpk` (see `vendor/Tpk/README.md`); UABEA's bundled tpk is too old for Unity 6000.6+. Re-download when a game's Unity version is newer than the tpk covers.
+- `Mount` can't be `async` (MountContext is a ref struct). Index synchronously; it took <1 s for 5.8k meshes.
+- Shared helpers can't call `Log` directly (protected on the mount): use the mount's `Warning(...)` forwarder.
+- `Material.Create` / `Material.Load` / mesh buffers must run on the main thread: `if ( !ThreadSafe.IsMainThread ) await GameTask.MainThread();`.
+- DXT5nm normal maps (X in alpha) need repacking before `g_tNormal`.
+- Resolve PPtrs only against files the mount opened; AssetsTools' `GetDependency` probes the real disk.
 - Names collide across files: prefix with the source file or path id.
 - Stripped type trees in player builds are normal; `classdata.tpk` must match the Unity version family.
 - Unity 6 adds new mesh/texture fields: check AssetsTools.NET version supports 6000.x.
