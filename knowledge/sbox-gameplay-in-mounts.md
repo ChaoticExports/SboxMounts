@@ -1,6 +1,6 @@
 # Gameplay code in a mount
 
-A mount DLL can carry gameplay, not just assets. Learned on the Paradox echo loop (PRs #6-#10, retro `retros/2026-12-03-paradoxproject-playable-level.md`). Engine facts checked in sbox-public main @ 486431d (2026-12-03).
+A mount DLL can carry gameplay, not just assets. Learned on the Paradox echo loop (PRs #6-#10, retro `retros/2026-12-03-paradoxproject-playable-level.md`). Engine facts checked in sbox-public main @ dbff264 (2026-12-03).
 
 ## Components and commands
 
@@ -36,4 +36,4 @@ All in `engine/Sandbox.Engine/Scene/Components/Game/`:
 
 - `new Sandbox.Diagnostics.Logger("ParadoxEcho")` writes to the app log in `D:\SteamLibrary\steamapps\common\sbox\logs\` (`Logging.cs`: `logs/<app>.log`, e.g. `sbox.log`), each line tagged with the logger's name. Reading that file after a playtest replaced asking Dylan what happened.
 
-Last verified: 2026-12-03 (sbox-public main @ 486431d; Paradox playtests on Dylan's PC)
+Last verified: 2026-12-03 (sbox-public main @ dbff264 (2026-12-03); Paradox playtests on Dylan's PC)

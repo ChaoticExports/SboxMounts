@@ -24,4 +24,4 @@ From UnityProbe output on The Paradox Project (Dylan's PC, 2026-12-03, branch `t
 - Some SkinnedMeshRenderers carry an untextured URP `Lit` placeholder material.
 - Mesh name prefixes: `SM_Prop`, `SM_Bld`, `SM_Env`, `SM_Veh`, `SM_Wep`, `SM_Chr` (static), `SK_*` (Sidekick parts). The Unity base uses them for spawn-menu categories (`UnityCategories.cs`).
 
-Last verified: 2026-12-03 (engines/Unity on main @ eb3aeef; UnityProbe on Dylan's PC)
+Last verified: 2026-12-03 (engines/Unity on main @ eb3aeef; sbox-public main @ dbff264 (2026-12-03); UnityProbe on Dylan's PC)

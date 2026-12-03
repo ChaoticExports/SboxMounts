@@ -17,7 +17,7 @@ Source: `Facepunch/sbox-public` (engine is open source), `engine/Sandbox.Mountin
   - `IsAppInstalled(appid)`, `IsDlcInstalled(appid)` — via Steam. **Only Steam installs are detected.** Dedicated servers instead use a `Path` from `config/mounts.json`.
   - `GetFileSystem(appid)` → a **read-only virtual filesystem rooted at the install dir** (`BaseFileSystem`). Use `OpenRead(path)` + seek for archives; `ReadAllBytes` loads the whole file into memory. `GetFullPath("")` returns null on this read-only wrapper; tw3 (`Witcher3Mount.cs` ~162-180) falls back to `FileStream.Name` from an opened stream when it needs a real path (e.g. memory-mapping).
 - **`ResourceLoader` / `ResourceLoader<TMount>`** — one per asset. Override `Load()` or `LoadAsync()` to return the engine object (`Model`, `Texture`, `Material`, `SoundEvent`, `Scene`, `PrefabFile`, `Surface`, a `GameResource`...). Result is cached. Override `ResolveChild(name, out type)` for lazily derived resources (e.g. `model.vmdl/anim/walk`), so huge games don't need every path registered up front. A child is published at exactly `<parent path>/<name>` (`ResolveChildInternal`); it may be called from any thread and raced, so return a new loader each time.
-  - `ResourceLoader.Flags |= ResourceFlags.DeveloperOnly` hides a resource from the Sandbox spawn menu's mounts tab (`MountContent.razor` filters it out) but keeps it loadable by path.
+  - `ResourceLoader.Flags |= ResourceFlags.DeveloperOnly` hides a resource from the Sandbox spawn menu's mounts tab (`MountContent.razor` filters it out) but keeps it loadable by path. It also hides mounted **scenes** from the map picker (`game/addons/menu/Code/Platform/MapsPage.razor` line 165, `MountMaps`), so never flag a level served through `SceneLoader` with it.
 - **`SceneLoader<T>`** (`engine/Sandbox.Engine/Game/Mount/SceneLoader.cs`) — a `ResourceLoader` for a mounted scene: override `BuildScene()` and create GameObjects in code. Override `Title` for the name shown in map pickers. The Unity engine base uses it to serve each build scene as an s&box map (`engines/Unity/UnityLevelLoader.cs`).
 
 ## Loading rules
@@ -73,4 +73,4 @@ Doom, GoldSrc (hl1, cstrike, svencoop, ...), IdTech3 (quake3, rtcw, wolfet), Nat
 - Shader features at runtime: `Material.SetFeature( "F_TRANSLUCENT" | "F_ALPHA_TEST" | "F_DO_NOT_CAST_SHADOWS" | "F_RENDER_BACKFACES", 1 )` (tw3-sbox-mount's `MeshLoader.cs` does the same).
 - Opacity = colour alpha x `g_flOpacityScale`. Alpha test threshold: `g_flAlphaTestReference`. Tiling: `g_vTexCoordScale`, `g_vTexCoordOffset`.
 
-Last verified: 2026-12-03 (sbox-public main @ 486431d, Dylan's sbox install, Paradox playtests)
+Last verified: 2026-12-03 (sbox-public main @ dbff264 (2026-12-03), Dylan's sbox install, Paradox playtests)
