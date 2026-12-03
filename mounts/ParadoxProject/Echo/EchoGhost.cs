@@ -82,9 +82,9 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder
 	{
 		if ( Tape is null || _anim is null ) return;
 
-		if ( time > Tape.Length + 0.5f )
+		// Not out of the spawn room yet (the run's exit time), or the recorded run is over: the echo isn't there.
+		if ( Tape.Samples.Count == 0 || time < Tape.Samples[0].Time || time > Tape.Length + 0.5f )
 		{
-			// The recorded run is over: the echo leaves, as in the game.
 			if ( !_finished ) { _finished = true; GameObject.Enabled = false; }
 			return;
 		}

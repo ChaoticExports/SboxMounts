@@ -11,7 +11,8 @@ namespace SboxMounts.ParadoxProject.Echo;
 ///
 /// Echoes redo the taped weapon switches and shots with real weapons, and the props the player spawned. Each cycle
 /// the world goes back to how it was when the timeline started: props spawned since are removed, props that were
-/// there are put back (re-created if destroyed). Single player.
+/// there are put back (re-created if destroyed), decals and debris are cleared, and the player gets back the health and
+/// loadout they started with. Echoes also undo their spawns and carry/throw props as the run did. Single player.
 /// Added to every Paradox level by the mount; paradox_echo adds it to any other map.
 /// </summary>
 // IUpdateSubscriber: s&box only calls OnUpdate on components carrying this marker. Its code generator adds it to
@@ -26,6 +27,13 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 
 	/// <summary>Oldest echoes drop off past this many, to keep the replay cheap.</summary>
 	[Property] public int MaxEchoes { get; set; } = 16;
+
+	/// <summary>
+	/// The spawn room, in world space. As in the game (SafeRoomZone), taping starts when the player's feet + 0.9 m leave
+	/// it; in Cycle 1 with no echoes the clock also waits for that. Echoes appear at the moment their run left. Null: tape
+	/// from the start.
+	/// </summary>
+	[Property] public BBox? SafeRoom { get; set; }
 
 	public int Cycle { get; private set; } = 1;
 	public float Clock { get; private set; }
@@ -46,6 +54,17 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	float _nextPropScan;
 	string? _lastWeapon;
 	bool _hadWeapon;
+	bool _taping;
+	EchoPlayerState.Snapshot? _playerSnapshot;
+	// Decals and root objects that existed when the timeline started; anything newer of those kinds is cleared each cycle.
+	readonly HashSet<GameObject> _baselineDecals = new(), _baselineRoots = new();
+	// This run's spawns (live object -> index), and each echo's re-created copies (index -> object).
+	readonly Dictionary<GameObject, int> _tapedSpawns = new();
+	int _spawnCount;
+	readonly Dictionary<EchoTape, Dictionary<int, GameObject>> _echoCopies = new();
+	EchoTape.Hold? _hold;
+	GameObject? _holdTarget;
+	readonly HashSet<EchoTape.Hold> _released = new();
 	EchoWeaponHook? _hook;
 	BaseInventoryComponent? _playerInventory;
 	const string RemovableTag = "removable"; // what the Sandbox spawners tag player-spawned props with
@@ -94,6 +113,8 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		{
 			_timelineStart = player.WorldTransform;
 			_startLook = player.EyeAngles;
+			_playerSnapshot = EchoPlayerState.Take( player, _playerInventory );
+			EchoLog.Info( $"Timeline start: player has {_playerSnapshot.Weapons.Count} weapons, health {_playerSnapshot.Health?.ToString() ?? "n/a"}; in safe room: {(SafeRoom is null ? "no safe room" : InSafeRoom( player ).ToString())}" );
 			SnapshotWorld();
 			BeginCycle();
 		}
@@ -109,21 +130,38 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 
 	void Tick( PlayerController player )
 	{
-		// Sample before advancing so every tape starts at t = 0.
-		if ( Clock >= _nextSample )
+		if ( !_taping )
 		{
-			// The controller root stays unrotated; facing lives in the eye angles (and the body renderer).
-			_recording.Samples.Add( new EchoTape.Sample(
-				Clock, player.WorldPosition, player.EyeAngles.yaw, player.EyeAngles,
-				player.Velocity, player.IsOnGround, player.IsDucking ) );
-			_nextSample = Clock + 1f / Math.Max( SamplesPerSecond, 1f );
+			if ( SafeRoom is null || !InSafeRoom( player ) )
+			{
+				_taping = true;
+				_recording.StartTime = Clock;
+				_nextSample = Clock;
+				if ( SafeRoom is not null ) EchoLog.Info( $"Left the safe room at {Clock:0.0}s: taping Cycle {Cycle}" );
+			}
+			// Cycle 1 with nothing to replay: the clock waits for the exit, as in the game.
+			else if ( _catalog.Count == 0 ) return;
 		}
 
-		TapeWeapon( player );
-		if ( Clock >= _nextPropScan )
+		if ( _taping )
 		{
-			TapeSpawns();
-			_nextPropScan = Clock + 0.1f;
+			if ( Clock >= _nextSample )
+			{
+				// The controller root stays unrotated; facing lives in the eye angles (and the body renderer).
+				_recording.Samples.Add( new EchoTape.Sample(
+					Clock, player.WorldPosition, player.EyeAngles.yaw, player.EyeAngles,
+					player.Velocity, player.IsOnGround, player.IsDucking ) );
+				TapeHold( player );
+				_nextSample = Clock + 1f / Math.Max( SamplesPerSecond, 1f );
+			}
+
+			TapeWeapon( player );
+			if ( Clock >= _nextPropScan )
+			{
+				TapeSpawns();
+				TapeDespawns();
+				_nextPropScan = Clock + 0.1f;
+			}
 		}
 
 		Clock += Time.Delta;
@@ -131,15 +169,28 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		foreach ( var echo in _echoes )
 			echo.Apply( Clock );
 		ReplaySpawns();
+		ReplayHolds();
 
 		if ( Clock >= CycleSeconds )
 			EndCycle();
 	}
 
+	/// <summary>The game's test: feet + 0.9 m inside the zone shrunk by 0.1 m.</summary>
+	bool InSafeRoom( PlayerController player )
+	{
+		if ( SafeRoom is not { } box ) return false;
+		const float margin = 3.94f; // 0.1 m
+		var p = player.WorldPosition + Vector3.Up * 35.4f; // 0.9 m
+		return p.x > box.Mins.x + margin && p.x < box.Maxs.x - margin
+			&& p.y > box.Mins.y + margin && p.y < box.Maxs.y - margin
+			&& p.z > box.Mins.z + margin && p.z < box.Maxs.z - margin;
+	}
+
 	/// <summary>Finish this cycle: keep the tape, reset to the timeline start, replay every run so far.</summary>
 	public void EndCycle()
 	{
-		EchoLog.Info( $"End Cycle {Cycle}: {_recording?.Samples.Count ?? 0} samples, {_catalog.Count} echoes in catalog" );
+		EndHold();
+		EchoLog.Info( $"End Cycle {Cycle}: {_recording?.Samples.Count ?? 0} samples, {_recording?.Actions.Count ?? 0} actions, {_recording?.Holds.Count ?? 0} carries, {_catalog.Count} echoes in catalog" );
 		if ( _recording is not null && _recording.Samples.Count > 1 )
 		{
 			_catalog.Add( _recording );
@@ -172,6 +223,13 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		_hadWeapon = false;
 		_nextPropScan = 0;
 		_spawnCursor.Clear();
+		_taping = false;
+		_spawnCount = 0;
+		_tapedSpawns.Clear();
+		_echoCopies.Clear();
+		_hold = null;
+		_holdTarget = null;
+		_released.Clear();
 		ResetWorld();
 
 		var player = FindPlayer();
@@ -182,6 +240,13 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			if ( player.Body.IsValid() ) player.Body.Velocity = Vector3.Zero;
 			player.IsDucking = false;
 			player.EyeAngles = _startLook;
+
+			// The game's ResetForCycle: same loadout and health as when the timeline began.
+			if ( _playerSnapshot is not null )
+			{
+				try { EchoPlayerState.Restore( player, _playerInventory, _playerSnapshot ); }
+				catch ( Exception e ) { EchoLog.Warning( $"Couldn't reset the player: {e.Message}" ); }
+			}
 		}
 
 		foreach ( var echo in _echoes )
@@ -262,8 +327,109 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			if ( !_knownProps.Add( go ) ) continue;
 			var template = Template( go );
 			if ( template is null ) continue;
-			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Spawn, Template: template, At: go.WorldTransform ) );
-			EchoLog.Info( $"Taped spawn of '{go.Name}' at {Clock:0.0}s" );
+			var index = _spawnCount++;
+			_tapedSpawns[go] = index;
+			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Spawn, Template: template, At: go.WorldTransform, Index: index ) );
+			EchoLog.Info( $"Taped spawn #{index} '{go.Name}' at {Clock:0.0}s" );
+		}
+	}
+
+	/// <summary>A spawn that's gone (undo, remover, broken) is taped so the echo's copy goes at the same moment.</summary>
+	void TapeDespawns()
+	{
+		foreach ( var (go, index) in _tapedSpawns.ToList() )
+		{
+			if ( go.IsValid() ) continue;
+			_tapedSpawns.Remove( go );
+			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Despawn, Index: index ) );
+			EchoLog.Info( $"Taped despawn #{index} at {Clock:0.0}s" );
+		}
+	}
+
+	/// <summary>Which prop this is in tape terms: a spawn index of this run, or -2 - i for world snapshot prop i.</summary>
+	int? PropRef( GameObject go )
+	{
+		if ( _tapedSpawns.TryGetValue( go, out var index ) ) return index;
+		for ( int i = 0; i < _worldSnapshot.Count; i++ )
+			if ( _worldSnapshot[i].Live == go ) return -2 - i;
+		return null;
+	}
+
+	GameObject? Resolve( EchoTape tape, int prop )
+	{
+		if ( prop >= 0 )
+			return _echoCopies.TryGetValue( tape, out var copies ) && copies.TryGetValue( prop, out var copy ) ? copy : null;
+		var i = -2 - prop;
+		return i < _worldSnapshot.Count ? _worldSnapshot[i].Live : null;
+	}
+
+	/// <summary>Tape what the player carries (physgun or E): its path while held, and how it was let go.</summary>
+	void TapeHold( PlayerController player )
+	{
+		GameObject? held = null;
+		try { held = EchoPlayerState.Held( player ); }
+		catch ( Exception e ) { EchoLog.Trace( $"Couldn't read the held prop: {e.Message}" ); }
+
+		if ( _hold is not null && held != _holdTarget ) EndHold();
+		if ( held is not null && _hold is null && PropRef( held ) is { } prop )
+		{
+			_hold = new EchoTape.Hold { Prop = prop, Start = Clock };
+			_holdTarget = held;
+			_recording?.Holds.Add( _hold );
+			EchoLog.Info( $"Taped pickup of '{held.Name}' at {Clock:0.0}s" );
+		}
+		if ( _hold is not null && _holdTarget.IsValid() )
+			_hold.Path.Add( (Clock, _holdTarget!.WorldTransform) );
+	}
+
+	void EndHold()
+	{
+		if ( _hold is null ) return;
+		_hold.End = Clock;
+		if ( _holdTarget.IsValid() && _holdTarget!.Components.Get<Rigidbody>( FindMode.EverythingInSelfAndDescendants ) is { } rb )
+		{
+			_hold.ReleaseVelocity = rb.Velocity;
+			_hold.ReleaseAngularVelocity = rb.AngularVelocity;
+			_hold.Frozen = !rb.MotionEnabled;
+		}
+		_hold = null;
+		_holdTarget = null;
+	}
+
+	/// <summary>Echoes carry what their run carried: the prop follows the taped path, then gets the taped throw or freeze.</summary>
+	void ReplayHolds()
+	{
+		foreach ( var tape in _catalog )
+		{
+			foreach ( var hold in tape.Holds )
+			{
+				if ( Clock < hold.Start || _released.Contains( hold ) ) continue;
+				var target = Resolve( tape, hold.Prop );
+				if ( !target.IsValid() ) continue; // the game's "fumble": the item is gone, the echo mimes on
+				var bodies = target!.Components.GetAll<Rigidbody>( FindMode.EverythingInSelfAndDescendants ).ToList();
+
+				if ( Clock <= hold.End )
+				{
+					target.WorldTransform = hold.At( Clock );
+					foreach ( var rb in bodies )
+					{
+						rb.MotionEnabled = true;
+						rb.Velocity = Vector3.Zero;
+						rb.AngularVelocity = Vector3.Zero;
+					}
+					continue;
+				}
+
+				_released.Add( hold );
+				target.WorldTransform = hold.At( hold.End );
+				foreach ( var rb in bodies )
+				{
+					rb.MotionEnabled = !hold.Frozen;
+					if ( hold.Frozen ) continue;
+					rb.Velocity = hold.ReleaseVelocity;
+					rb.AngularVelocity = hold.ReleaseAngularVelocity;
+				}
+			}
 		}
 	}
 
@@ -276,8 +442,14 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			for ( ; i < tape.Actions.Count && tape.Actions[i].Time <= Clock; i++ )
 			{
 				var a = tape.Actions[i];
-				if ( a.Kind != EchoTape.ActionKind.Spawn || !a.Template.IsValid() ) continue;
-				if ( Restore( a.Template!, a.At ) is { } go ) _knownProps.Add( go );
+				if ( !_echoCopies.TryGetValue( tape, out var copies ) ) _echoCopies[tape] = copies = new();
+				if ( a.Kind == EchoTape.ActionKind.Spawn && a.Template.IsValid() && Restore( a.Template!, a.At ) is { } go )
+				{
+					_knownProps.Add( go );
+					copies[a.Index] = go;
+				}
+				else if ( a.Kind == EchoTape.ActionKind.Despawn && copies.Remove( a.Index, out var copy ) && copy.IsValid() )
+					copy.Destroy();
 			}
 			_spawnCursor[tape] = i;
 		}
@@ -318,7 +490,12 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		_worldSnapshot.Clear();
 		foreach ( var go in RemovableProps().ToList() )
 			if ( Template( go ) is { } template ) _worldSnapshot.Add( (go, go.WorldTransform, template) );
-		EchoLog.Info( $"Timeline start: {_worldSnapshot.Count} props in the world snapshot" );
+
+		_baselineDecals.Clear();
+		_baselineDecals.UnionWith( Scene.GetAllComponents<Decal>().Select( d => d.GameObject ) );
+		_baselineRoots.Clear();
+		_baselineRoots.UnionWith( Scene.Children );
+		EchoLog.Info( $"Timeline start: {_worldSnapshot.Count} props, {_baselineDecals.Count} decals in the world snapshot" );
 	}
 
 	/// <summary>Put the world back as the timeline started: drop props spawned since, return or re-create the rest.</summary>
@@ -352,7 +529,23 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 
 		_knownProps.Clear();
 		_knownProps.UnionWith( keep );
-		if ( removed > 0 ) EchoLog.Info( $"World reset: removed {removed} spawned props" );
+
+		// Scorch marks, bullet holes and blood (decals), gibs, ragdolls, debris and projectiles made since the timeline began.
+		var cleared = 0;
+		foreach ( var decal in Scene.GetAllComponents<Decal>().ToList() )
+			if ( decal.IsValid() && !_baselineDecals.Contains( decal.GameObject ) ) { decal.GameObject.Destroy(); cleared++; }
+		foreach ( var root in Scene.Children.ToList() )
+			if ( root.IsValid() && root != GameObject && !_baselineRoots.Contains( root ) && IsDebris( root ) ) { root.Destroy(); cleared++; }
+
+		if ( removed > 0 || cleared > 0 ) EchoLog.Info( $"World reset: removed {removed} spawned props, cleared {cleared} decals/debris" );
+	}
+
+	static bool IsDebris( GameObject root )
+	{
+		if ( root.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is not null ) return false;
+		var tags = root.Tags;
+		return tags.Has( "debris" ) || tags.Has( "effect" ) || tags.Has( "ragdoll" ) || tags.Has( "projectile" )
+			|| root.Components.Get<Gib>( FindMode.EverythingInSelfAndDescendants ) is not null;
 	}
 
 	PlayerController FindPlayer() =>
@@ -381,6 +574,9 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		var color = urgent ? new Color( 1f, 0.35f, 0.3f ) : Color.White;
 		hud.DrawText( $"CYCLE {Cycle}    {time}    ECHOES {_echoes.Count}", 30, color, center, TextFlag.CenterTop );
 		hud.DrawText( $"{EndCycleKey}  End Cycle      {CollapseKey}  Collapse Timeline", 16, Color.White.WithAlpha( 0.7f ), center + new Vector2( 0, 40 ), TextFlag.CenterTop );
+		if ( !_taping )
+			hud.DrawText( _catalog.Count == 0 ? "Leave the spawn room to start the cycle" : "Taping starts when you leave the spawn room",
+				16, new Color( 0.6f, 0.85f, 1f ), center + new Vector2( 0, 64 ), TextFlag.CenterTop );
 	}
 
 	[ConCmd( "paradox_echo", Help = "Start the Paradox echo loop on the current map" )]
