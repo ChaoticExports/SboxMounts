@@ -8,8 +8,9 @@ namespace SboxMounts.ParadoxProject;
 /// The Paradox Project's cel look. In the game it isn't a material shader: it's a URP full-screen pass ("Cell Shade
 /// Trial" on PC_Renderer, material CellShadeTrial_B) that bands the lit image, inks depth and normal edges and adds a
 /// rim, before transparents. This draws the port of it (Shaders/paradox_cellshade.shader) after the opaque pass with
-/// CellShadeTrial_B's settings. It sits in the level without a camera or volume, so it applies to every camera
-/// looking at that scene (editor and thumbnail cameras too). <c>paradox_cellshade 0</c> turns it off to compare.
+/// CellShadeTrial_B's settings. A post process only runs on a camera's GameObject or inside a volume (one sitting
+/// loose in the level never rendered, playtest 2026-12-03), so the level gets an <see cref="Attach"/> that puts the
+/// pass on the scene's main camera, including a camera that appears later. <c>paradox_cellshade 0</c> turns it off.
 /// </summary>
 public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 {
@@ -46,7 +47,19 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 		var go = root.Scene.CreateObject( true );
 		go.Name = "Cel Shading";
 		go.Parent = root;
-		go.AddComponent<ParadoxCellShade>();
+		go.AddComponent<Attach>();
+	}
+
+	/// <summary>Keeps a <see cref="ParadoxCellShade"/> on the scene's main camera.</summary>
+	public sealed class Attach : Component
+	{
+		protected override void OnUpdate()
+		{
+			var camera = Scene.Camera;
+			if ( !camera.IsValid() || camera.GameObject.Components.Get<ParadoxCellShade>() is not null ) return;
+			camera.GameObject.Components.Create<ParadoxCellShade>();
+			CelLog.Info( $"The Paradox Project: cel shading added to camera '{camera.GameObject.Name}'" );
+		}
 	}
 
 	public override void Render()
