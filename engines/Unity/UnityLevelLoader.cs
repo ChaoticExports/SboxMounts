@@ -106,18 +106,41 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 						box.Static = true;
 						break;
 					case 2:
-						var sphere = go.AddComponent<SphereCollider>();
-						sphere.Center = c.Center;
-						sphere.Radius = c.Radius;
-						sphere.Static = true;
-						break;
 					case 3:
-						var capsule = go.AddComponent<CapsuleCollider>();
-						capsule.Start = c.A;
-						capsule.End = c.B;
-						capsule.Radius = c.Radius;
-						capsule.Static = true;
+					{
+						// s&box doesn't scale sphere/capsule positions and only scales the radius by x, so bake the
+						// object's scale in (Unity rule: radius scales by the largest scale across the shape) and
+						// leave the collider object unscaled. Abs handles mirrored objects.
+						var sc = new Vector3( Math.Abs( c.World.Scale.x ), Math.Abs( c.World.Scale.y ), Math.Abs( c.World.Scale.z ) );
+						go.WorldTransform = new Transform( c.World.Position, c.World.Rotation );
+						var a = c.A * sc;
+						var b = c.B * sc;
+						var axis = (c.B - c.A).Normal;
+						float radiusScale = c.Kind == 2 || axis.Length < 0.5f
+							? Math.Max( sc.x, Math.Max( sc.y, sc.z ) )
+							: Math.Abs( axis.x ) > 0.5f ? Math.Max( sc.y, sc.z )
+							: Math.Abs( axis.y ) > 0.5f ? Math.Max( sc.x, sc.z )
+							: Math.Max( sc.x, sc.y );
+						var radius = c.Radius * radiusScale;
+
+						if ( c.Kind == 2 || a.Distance( b ) < 0.01f )
+						{
+							// Spheres, and capsules with no straight part.
+							var sphere = go.AddComponent<SphereCollider>();
+							sphere.Center = c.Kind == 2 ? c.Center * sc : (a + b) * 0.5f;
+							sphere.Radius = radius;
+							sphere.Static = true;
+						}
+						else
+						{
+							var capsule = go.AddComponent<CapsuleCollider>();
+							capsule.Start = a;
+							capsule.End = b;
+							capsule.Radius = radius;
+							capsule.Static = true;
+						}
 						break;
+					}
 				}
 			}
 			catch ( Exception e )
