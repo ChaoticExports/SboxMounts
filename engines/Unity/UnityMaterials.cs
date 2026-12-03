@@ -150,11 +150,13 @@ public static class UnityMaterials
 	static bool IsAvailable( UnityGameMount host, string shader )
 	{
 		if ( ShaderAvailable.TryGetValue( shader, out var ok ) ) return ok;
-		// Shader.Load hands back an object even for a missing path, so look for the compiled file the mount's
-		// Assets\shaders folder serves (the .shader source is deployed next to it).
-		ok = FileSystem.Mounted.FileExists( shader + "_c" ) || FileSystem.Mounted.FileExists( shader );
+		// Look for the compiled file in the mount's own folder (<sbox>\mounts\<Mount>\Assets\shaders). FileSystem.Mounted
+		// doesn't list mount Assets (playtest 2026-12-03: every shader reported missing although deployed).
+		var inProject = host.MountFileExists( $"Assets/{shader}_c" );
+		var inMounted = FileSystem.Mounted.FileExists( shader + "_c" );
+		ok = inProject || inMounted;
 		ShaderAvailable[shader] = ok;
-		if ( ok ) host.Info( $"{host.Title}: using {shader}" );
+		if ( ok ) host.Info( $"{host.Title}: using {shader} (mount folder {inProject}, mounted fs {inMounted})" );
 		else host.Warning( $"{host.Title}: {shader} isn't deployed (run tools/compile-shaders.ps1); using complex.shader for those materials" );
 		return ok;
 	}

@@ -36,6 +36,33 @@ public abstract class UnityGameMount : BaseGameMount
 	/// <summary>Lets loaders and helpers log through this mount's own (protected) logger.</summary>
 	internal void Warning( string message ) => Log.Warning( message );
 	internal void Info( string message ) => Log.Info( message );
+	/// <summary>
+	/// True if the folder this mount was loaded from (<c>&lt;sbox&gt;\mounts\&lt;Mount&gt;</c>) holds the file. BaseGameMount's
+	/// ProjectFileSystem isn't public, so read it by reflection; failing that, find the folder that holds this mount's
+	/// DLL (<c>package.local.&lt;ident&gt;.dll</c>) under the s&box install.
+	/// </summary>
+	internal bool MountFileExists( string path )
+	{
+		try
+		{
+			var prop = typeof( BaseGameMount ).GetProperty( "ProjectFileSystem",
+				System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic );
+			if ( prop?.GetValue( this ) is BaseFileSystem fs && fs.FileExists( path ) ) return true;
+		}
+		catch ( Exception ) { }
+
+		try
+		{
+			var root = Path.GetDirectoryName( Environment.ProcessPath );
+			var mounts = root is null ? null : Path.Combine( root, "mounts" );
+			if ( mounts is null || !System.IO.Directory.Exists( mounts ) ) return false;
+			foreach ( var dir in System.IO.Directory.GetDirectories( mounts ) )
+				if ( System.IO.File.Exists( Path.Combine( dir, $"package.local.{Ident}.dll" ) ) && System.IO.File.Exists( Path.Combine( dir, path ) ) )
+					return true;
+		}
+		catch ( Exception ) { }
+		return false;
+	}
 
 	/// <summary>Per-mount caches, cleared in Shutdown. Textures: guarded by Gate. Materials: main thread only.</summary>
 	internal readonly Dictionary<(string File, long PathId), Texture?> TextureCache = new();
