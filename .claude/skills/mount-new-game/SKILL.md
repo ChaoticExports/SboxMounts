@@ -26,6 +26,8 @@ Use the fingerprints in `knowledge/recipe.md` §1. Then load the matching sub-sk
 - Exit check: after build, the DLL is in `<sbox>\mounts\<GameName>\` (not `mounts\Template\`) and the s&box log shows the mount's ident. A mount that builds but never appears almost always lacks the `Ident` metadata.
 - Build on Dylan's PC (Remote Control session in `D:\CursorProjectsD\SBoxMounter`, which holds the repo checkout): `dotnet build mounts/<GameName> -p:SboxDir="D:\SteamLibrary\steamapps\common\sbox"`. Needs .NET 10 SDK; if missing, install it (free) and note it in the retro.
 
+- Cloud sessions can't compile mounts (no .NET SDK download, no s&box DLLs). Write code in the cloud, then build on Dylan's PC with a Remote Control session in `D:\CursorProjectsD\SBoxMounter` (checkout at `SboxMounts\`). Expect a compile-fix round-trip.
+
 ## 3. Vertical slice (one spawnable textured prop)
 Follow the sub-skill's slice steps. Exit check: Dylan's s&box shows the mount in the mounts list, the prop appears in the Sandbox spawn menu / asset browser under `mount://<ident>/`, and a screenshot of it spawned is saved under `D:\CursorProjectsD\SBoxMounter\screenshots\` (local only).
 

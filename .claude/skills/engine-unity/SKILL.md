@@ -28,6 +28,9 @@ Vendor **AssetsTools.NET** (MIT) source into the mount (only the reader parts + 
 3. Register every Mesh as `models/<name>.vmdl`, every Texture2D as `textures/<name>.vtex`.
 
 ## Pitfalls
+- Class database: use the AssetRipper/Tpk nightly `lz4.tpk` (see `vendor/Tpk/README.md`); UABEA's bundled tpk is too old for Unity 6000.6+. Re-download when a game's Unity version is newer than the tpk covers.
+- `Mount` can't be `async` (MountContext is a ref struct). Index synchronously; it took <1 s for 5.8k meshes.
+- Shared helpers can't call `Log` directly (protected on the mount): use the mount's `Warning(...)` forwarder.
 - Names collide across files: prefix with the source file or path id.
 - Stripped type trees in player builds are normal; `classdata.tpk` must match the Unity version family.
 - Unity 6 adds new mesh/texture fields: check AssetsTools.NET version supports 6000.x.

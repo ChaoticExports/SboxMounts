@@ -28,6 +28,7 @@ public class TemplateMount : BaseGameMount
 		IsInstalled = _fs is not null;
 	}
 
+	// Not async: MountContext is a ref struct. Register synchronously.
 	protected override Task Mount( MountContext context )
 	{
 		// Read archive indexes only. Never extract. Register one loader per asset path.
