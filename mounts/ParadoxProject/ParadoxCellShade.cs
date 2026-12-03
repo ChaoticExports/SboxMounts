@@ -1,0 +1,73 @@
+using Sandbox;
+using Sandbox.Rendering;
+
+namespace SboxMounts.ParadoxProject;
+
+/// <summary>
+/// The Paradox Project's cel look. In the game it isn't a material shader: it's a URP full-screen pass ("Cell Shade
+/// Trial" on PC_Renderer, material CellShadeTrial_B) that bands the lit image, inks depth and normal edges and adds a
+/// rim, before transparents. This draws the port of it (Shaders/paradox_cellshade.shader) after the opaque pass with
+/// CellShadeTrial_B's settings. It sits in the level without a camera or volume, so it applies to every camera
+/// looking at that scene. <c>paradox_cellshade 0</c> turns it off to compare.
+/// </summary>
+public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
+{
+	const string ShaderPath = "shaders/paradox_cellshade.shader";
+	const float Metre = 39.37f;
+
+	static readonly Sandbox.Diagnostics.Logger CelLog = new( "paradoxproject" );
+	static bool _enabled = true;
+	static bool _logged;
+	static Material? _material;
+
+	[ConCmd( "paradox_cellshade", Help = "Paradox Project: cel shading screen pass on (1) or off (0)" )]
+	public static void Toggle( int on )
+	{
+		_enabled = on != 0;
+		CelLog.Info( $"Paradox cel shading {(_enabled ? "on" : "off")}" );
+	}
+
+	/// <summary>Adds the pass to a built Paradox level.</summary>
+	public static void AddTo( GameObject root )
+	{
+		var go = root.Scene.CreateObject( true );
+		go.Name = "Cel Shading";
+		go.Parent = root;
+		go.AddComponent<ParadoxCellShade>();
+	}
+
+	public override void Render()
+	{
+		if ( !_enabled ) return;
+
+		_material ??= Material.FromShader( ShaderPath );
+		if ( !_logged )
+		{
+			_logged = true;
+			if ( _material is null || _material.Shader is null || _material.Shader.IsError )
+				CelLog.Warning( $"The Paradox Project: {ShaderPath} didn't load; no cel shading" );
+			else
+				CelLog.Info( $"The Paradox Project: cel shading pass running ({ShaderPath})" );
+		}
+		if ( _material is null ) return;
+
+		// CellShadeTrial_B.mat. Distances are Unity metres converted to inches.
+		Attributes.Set( "BandStops", 0.6f );
+		Attributes.Set( "BandSoftness", 0.16f );
+		Attributes.Set( "BandStrength", 0.6f );
+		Attributes.Set( "EmissiveCutoff", 1.1f );
+		Attributes.Set( "Saturation", 1.1f );
+		Attributes.Set( "EdgeStrength", 0.6f );
+		Attributes.Set( "EdgeInk", 0.15f );
+		Attributes.Set( "EdgePixels", 1f );
+		Attributes.Set( "EdgeDepth", 0.03f );
+		Attributes.Set( "EdgeNormal", 0.45f );
+		Attributes.Set( "EdgeFadeStart", 18f * Metre );
+		Attributes.Set( "EdgeFadeEnd", 45f * Metre );
+		Attributes.Set( "RimStrength", 0.08f );
+		Attributes.Set( "RimPower", 4f );
+		Attributes.Set( "RimDistance", 10f * Metre );
+
+		Blit( BlitMode.WithBackbuffer( _material, Stage.AfterOpaque, 100, false ), "ParadoxCellShade" );
+	}
+}

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Compile the Unity mount's shaders (engines/Unity/Shaders/*.shader) with s&box's ShaderCompiler.exe and copy
+  Compile the Unity mount's shaders (engines/Unity/Shaders/*.shader, plus any other -Source folders) with s&box's ShaderCompiler.exe and copy
   the .shader and .shader_c files to a mount's Assets\shaders folder.
 
 .DESCRIPTION
@@ -14,6 +14,7 @@
 #>
 param(
 	[Parameter( Mandatory = $true )][string]$OutDir,
+	# Folders of .shader files, separated by ';'. Default: engines\Unity\Shaders.
 	[string]$Source = '',
 	[string]$Engine = $(if ( $env:FACEPUNCH_ENGINE ) { $env:FACEPUNCH_ENGINE } else { 'D:\SteamLibrary\steamapps\common\sbox' }),
 	[string]$Mount = 'UnityShaders'
@@ -22,7 +23,7 @@ $ErrorActionPreference = 'Stop'
 
 # Windows PowerShell 5.1 leaves $PSScriptRoot empty in param defaults, so the default is resolved here.
 if ( -not $Source ) { $Source = Join-Path $PSScriptRoot '..\engines\Unity\Shaders' }
-$Source = (Resolve-Path $Source).Path
+$sources = foreach ( $dir in $Source -split ';' ) { if ( $dir.Trim() ) { (Resolve-Path $dir.Trim()).Path } }
 $compiler = Join-Path $Engine 'bin\managed\ShaderCompiler.exe'
 if ( -not (Test-Path $compiler) ) { throw "ShaderCompiler.exe not found under $Engine" }
 
@@ -40,7 +41,7 @@ Get-ChildItem (Join-Path $Engine 'addons') -Directory | ForEach-Object {
 	New-Item -ItemType Directory -Force (Join-Path $root "addons\$($_.Name)\Assets") | Out-Null
 }
 
-$shaders = Get-ChildItem $Source -Filter *.shader
+$shaders = foreach ( $dir in $sources ) { Get-ChildItem $dir -Filter *.shader }
 if ( -not $shaders ) { throw "no .shader files in $Source" }
 $inputs = foreach ( $s in $shaders )
 {
