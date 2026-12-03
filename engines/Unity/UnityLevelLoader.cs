@@ -29,7 +29,12 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 
 	const string RendererPrefix = "renderers/";
 
-	sealed record Placement( string Name, string ModelChild, Transform World, bool Collides, bool Batched );
+	const string ColliderPrefix = "colliders/";
+
+	sealed record Placement( string Name, string ModelChild, Transform World, bool Batched );
+
+	/// <summary>A Unity collider. Kind: 0 mesh (MeshChild), 1 box, 2 sphere, 3 capsule (A..B, Radius). s&box space, local to World.</summary>
+	sealed record ColliderInfo( string Name, int Kind, string? MeshChild, Vector3 Center, Vector3 Size, Vector3 A, Vector3 B, float Radius, Transform World );
 	sealed record LightInfo( string Name, int Type, Color Color, float Range, float SpotAngle, float InnerSpotAngle, bool Shadows, Transform World );
 
 	protected override void BuildScene()
@@ -37,11 +42,12 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 		List<Placement> placements;
 		List<LightInfo> lights;
 		List<(string Name, Transform World)> spawns;
+		List<ColliderInfo> colliders;
 
 		// Read everything under the lock first: Model.Load below runs our mesh loaders, which take the same lock.
 		lock ( Host.Gate )
 		{
-			ReadLevel( out placements, out lights, out spawns );
+			ReadLevel( out placements, out lights, out spawns, out colliders );
 		}
 
 		var root = new GameObject( true, _title );
@@ -68,12 +74,55 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 			var go = Child( root, p.Name );
 			go.WorldTransform = p.World;
 			go.AddComponent<ModelRenderer>().Model = model;
-			// Only objects that collided in Unity get a collider: decals, glass and trim stay walk-through.
-			if ( p.Collides )
+		}
+
+		// Collision comes from Unity's own colliders, wherever they sit (often on a parent or a separate object),
+		// so decals, glass and trim stay walk-through and invisible blockers still block.
+		var colliderModels = new Dictionary<string, Model?>();
+		foreach ( var c in colliders )
+		{
+			try
 			{
-				var collider = go.AddComponent<ModelCollider>();
-				collider.Model = model;
-				collider.Static = true;
+				var go = Child( root, $"{c.Name} (collider)" );
+				go.WorldTransform = c.World;
+				switch ( c.Kind )
+				{
+					case 0:
+						if ( !colliderModels.TryGetValue( c.MeshChild!, out var cm ) )
+						{
+							cm = Model.Load( $"{Path}/{c.MeshChild}" );
+							if ( cm is null || cm.IsError ) cm = null;
+							colliderModels[c.MeshChild!] = cm;
+						}
+						if ( cm is null ) { go.Destroy(); continue; }
+						var mc = go.AddComponent<ModelCollider>();
+						mc.Model = cm;
+						mc.Static = true;
+						break;
+					case 1:
+						var box = go.AddComponent<BoxCollider>();
+						box.Center = c.Center;
+						box.Scale = c.Size;
+						box.Static = true;
+						break;
+					case 2:
+						var sphere = go.AddComponent<SphereCollider>();
+						sphere.Center = c.Center;
+						sphere.Radius = c.Radius;
+						sphere.Static = true;
+						break;
+					case 3:
+						var capsule = go.AddComponent<CapsuleCollider>();
+						capsule.Start = c.A;
+						capsule.End = c.B;
+						capsule.Radius = c.Radius;
+						capsule.Static = true;
+						break;
+				}
+			}
+			catch ( Exception e )
+			{
+				Host.Warning( $"{_title}: collider {c.Name} skipped: {e.Message}" );
 			}
 		}
 
@@ -128,13 +177,23 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 		try { Host.OnLevelBuilt( root, _file ); }
 		catch ( Exception e ) { Host.Warning( $"{_title}: game hook failed: {e.Message}" ); }
 
-		Host.Info( $"{_title}: {placements.Count} renderers ({models.Count(m => m.Value is not null)} unique models), {lights.Count} lights, {spawns.Count} spawn points" );
+		Host.Info( $"{_title}: {placements.Count} renderers ({models.Count(m => m.Value is not null)} unique models), {lights.Count} lights, {colliders.Count} colliders, {spawns.Count} spawn points" );
 	}
 
-	/// <summary>"renderers/{file}/{rendererPathId}.vmdl" -> that renderer's model.</summary>
+	/// <summary>
+	/// "renderers/{file}/{rendererPathId}.vmdl" -> that renderer's model; "colliders/{file}/{meshPathId}.vmdl" -> a
+	/// MeshCollider's mesh with static mesh collision (used for collision only, never drawn).
+	/// </summary>
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
 	{
 		type = ResourceType.Model;
+		if ( name.StartsWith( ColliderPrefix ) && name.EndsWith( ".vmdl" ) )
+		{
+			var path = name[ColliderPrefix.Length..^".vmdl".Length];
+			var cut = path.LastIndexOf( '/' );
+			if ( cut <= 0 || !long.TryParse( path[(cut + 1)..], out var meshPathId ) ) return null!;
+			return new UnityMeshLoader( path[..cut], meshPathId, new List<AssetPPtr>() );
+		}
 		if ( !name.StartsWith( RendererPrefix ) || !name.EndsWith( ".vmdl" ) ) return null!;
 		var rest = name[RendererPrefix.Length..^".vmdl".Length];
 		var slash = rest.LastIndexOf( '/' );
@@ -162,11 +221,12 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 	}
 
 	/// <summary>Caller holds Gate.</summary>
-	void ReadLevel( out List<Placement> placements, out List<LightInfo> lights, out List<(string, Transform)> spawns )
+	void ReadLevel( out List<Placement> placements, out List<LightInfo> lights, out List<(string, Transform)> spawns, out List<ColliderInfo> colliders )
 	{
 		placements = new();
 		lights = new();
 		spawns = new();
+		colliders = new();
 
 		var am = Host.Assets;
 		var inst = Host.File( _file );
@@ -265,7 +325,6 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 				if ( mesh is null ) continue;
 
 				var (first, count) = StaticBatch( r );
-				var collides = HasCollider( inst, goId );
 				if ( count >= 0 )
 				{
 					// Combined mesh vertices are in world space: place at the batch root, or the origin.
@@ -282,11 +341,65 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 					child = $"{RendererPrefix}{_file}/{info.PathId}.vmdl";
 					childByKey[key] = child;
 				}
-				placements.Add( new Placement( NameOf( goId ), child, world, collides, count >= 0 ) );
+				placements.Add( new Placement( NameOf( goId ), child, world, count >= 0 ) );
 			}
 			catch ( Exception e )
 			{
 				Host.Warning( $"{_title}: renderer {info.PathId} skipped: {e.Message}" );
+			}
+		}
+
+		foreach ( var classId in new[] { AssetClassID.MeshCollider, AssetClassID.BoxCollider, AssetClassID.SphereCollider, AssetClassID.CapsuleCollider } )
+		{
+			foreach ( var info in inst.file.GetAssetsOfType( classId ) )
+			{
+				try
+				{
+					var c = am.GetBaseField( inst, info );
+					if ( !c["m_Enabled"].AsBool ) continue;
+					if ( c["m_IsTrigger"].AsBool ) continue;
+					var goId = c["m_GameObject.m_PathID"].AsLong;
+					var (world, active) = WorldOfGo( goId );
+					if ( !active ) continue;
+					var name = NameOf( goId );
+
+					if ( classId == AssetClassID.MeshCollider )
+					{
+						var mesh = AssetPPtr.FromField( c["m_Mesh"] );
+						var meshFile = Host.Resolve( inst, mesh.FileId );
+						if ( meshFile is null || mesh.PathId == 0 ) continue;
+						colliders.Add( new ColliderInfo( name, 0, $"{ColliderPrefix}{meshFile.name}/{mesh.PathId}.vmdl", default, default, default, default, 0, world ) );
+						continue;
+					}
+
+					var center = UnityVector( c["m_Center"] ) * UnityMeshLoader.MetresToInches;
+					if ( classId == AssetClassID.BoxCollider )
+					{
+						var sz = c["m_Size"];
+						var size = new Vector3( Math.Abs( sz["z"].AsFloat ), Math.Abs( sz["x"].AsFloat ), Math.Abs( sz["y"].AsFloat ) ) * UnityMeshLoader.MetresToInches;
+						colliders.Add( new ColliderInfo( name, 1, null, center, size, default, default, 0, world ) );
+					}
+					else if ( classId == AssetClassID.SphereCollider )
+					{
+						colliders.Add( new ColliderInfo( name, 2, null, center, default, default, default, c["m_Radius"].AsFloat * UnityMeshLoader.MetresToInches, world ) );
+					}
+					else
+					{
+						var radius = c["m_Radius"].AsFloat;
+						var half = Math.Max( 0f, c["m_Height"].AsFloat * 0.5f - radius );
+						var axis = c["m_Direction"].AsInt switch
+						{
+							0 => UnityMeshLoader.ConvertDirection( 1, 0, 0 ),
+							2 => UnityMeshLoader.ConvertDirection( 0, 0, 1 ),
+							_ => UnityMeshLoader.ConvertDirection( 0, 1, 0 ),
+						} * (half * UnityMeshLoader.MetresToInches);
+						colliders.Add( new ColliderInfo( name, 3, null, center, default, center - axis, center + axis, radius * UnityMeshLoader.MetresToInches, world ) );
+					}
+				}
+				catch ( Exception e )
+				{
+					Host.Warning( $"{_title}: collider {info.PathId} skipped: {e.Message}" );
+				}
 			}
 		}
 
@@ -359,23 +472,6 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 		return null;
 	}
 
-	/// <summary>Whether a GameObject had a Unity collider (Box, Sphere, Capsule or Mesh). Caller holds Gate.</summary>
-	bool HasCollider( AssetsFileInstance inst, long goId )
-	{
-		var go = Host.Assets.GetBaseField( inst, goId );
-		foreach ( var entry in go["m_Component.Array"].Children )
-		{
-			var ptr = entry["component"];
-			if ( ptr["m_FileID"].AsInt != 0 ) continue;
-			var info = inst.file.GetAssetInfo( ptr["m_PathID"].AsLong );
-			if ( info is null ) continue;
-			if ( info.TypeId is (int)AssetClassID.MeshCollider or (int)AssetClassID.BoxCollider
-				or (int)AssetClassID.SphereCollider or (int)AssetClassID.CapsuleCollider )
-				return true;
-		}
-		return false;
-	}
-
 	/// <summary>Renderer materials as (target file name, path id) so they resolve from anywhere. Caller holds Gate.</summary>
 	List<AssetPPtr> Materials( AssetsFileInstance inst, AssetTypeValueField renderer ) =>
 		renderer["m_Materials.Array"].Children
@@ -405,6 +501,8 @@ public class UnityLevelLoader : SceneLoader<UnityGameMount>
 		var scale = new Vector3( s["z"].AsFloat, s["x"].AsFloat, s["y"].AsFloat );
 		return new Transform( position, rotation, scale );
 	}
+
+	static Vector3 UnityVector( AssetTypeValueField v ) => UnityMeshLoader.ConvertDirection( v["x"].AsFloat, v["y"].AsFloat, v["z"].AsFloat );
 
 	static GameObject Child( GameObject parent, string name )
 	{
