@@ -103,6 +103,17 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 	{
 		if ( Tape is null || _anim is null || _dead ) return;
 
+		// A run that ended in death: drop at its end even if a frame hitch skipped past the Death action's moment.
+		if ( time > Tape.Length && Tape.Samples.Count > 0 && time >= Tape.Samples[0].Time && Tape.Actions.Any( a => a.Kind == EchoTape.ActionKind.Death ) )
+		{
+			if ( _finished ) { _finished = false; GameObject.Enabled = true; }
+			var end = Tape.At( Tape.Length );
+			WorldPosition = end.Position;
+			WorldRotation = Rotation.FromYaw( end.Yaw );
+			Die( null, "its run's death" );
+			return;
+		}
+
 		// Not out of the spawn room yet (the run's exit time), or the recorded run is over: the echo isn't there.
 		if ( Tape.Samples.Count == 0 || time < Tape.Samples[0].Time || time > Tape.Length + 0.5f )
 		{

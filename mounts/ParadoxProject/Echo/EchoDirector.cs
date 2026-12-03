@@ -113,6 +113,12 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 					?? player.GameObject.Root.Components.Get<BaseInventoryComponent>( FindMode.EverythingInSelfAndDescendants );
 			}
 		}
+		if ( player is null && _timelineStart is not null )
+		{
+			// The loop keys work while dead too.
+			if ( Input.Keyboard.Pressed( EndCycleKey ) ) { EndCycle(); return; }
+			if ( Input.Keyboard.Pressed( CollapseKey ) ) { Collapse(); return; }
+		}
 		if ( player is null )
 		{
 			// Dead and not respawned yet: the cycle goes on (echoes, their spawns) but nothing is taped.
@@ -412,6 +418,9 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			if ( template is null ) continue;
 			var index = _spawnCount++;
 			_tapedSpawns[go] = (_recording, index);
+			// Props don't raise IDamageable.IEvents.OnDied; their break callback says it broke rather than was undone.
+			if ( go.Components.Get<Prop>( FindMode.EverythingInSelfAndDescendants ) is { } prop )
+				prop.OnPropBreak += () => _diedSpawns.Add( go );
 			AddAction( new EchoTape.TapedAction( Clock, EchoTape.ActionKind.Spawn, Template: template, At: go.WorldTransform, Index: index ) );
 			EchoLog.Info( $"Taped spawn #{index} '{go.Name}' at {Clock:0.0}s" );
 		}
@@ -568,13 +577,28 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		if ( root is not null && _tapedSpawns.ContainsKey( root ) ) _diedSpawns.Add( root );
 	}
 
-	/// <summary>Kill an echo's copy with a lethal hit from that echo, so it dies the game's way (ragdoll, gibs); if it can't be hurt, remove it.</summary>
+	/// <summary>
+	/// Kill an echo's copy the game's way: an NPC takes a lethal hit from that echo (ragdoll), a prop breaks (gibs,
+	/// explosion). Anything else that can't be hurt is removed.
+	/// </summary>
 	void Kill( GameObject victim, GameObject? attacker )
 	{
-		var target = victim.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndDescendants );
-		if ( target is null ) { victim.Destroy(); return; }
-		var lethal = (target is BaseNpc npc ? npc.Health : 0f) + 10000f;
-		try { target.OnDamage( new DamageInfo( lethal, attacker, null ) { Position = victim.WorldPosition + Vector3.Up * 40f } ); }
+		var hit = new DamageInfo( 0f, attacker, null ) { Position = victim.WorldPosition + Vector3.Up * 40f };
+		try
+		{
+			if ( victim.Components.Get<BaseNpc>( FindMode.EverythingInSelfAndDescendants ) is { } npc )
+			{
+				hit.Damage = npc.Health + 10000f;
+				((Component.IDamageable)npc).OnDamage( hit );
+			}
+			else if ( victim.Components.Get<Prop>( FindMode.EverythingInSelfAndDescendants ) is { } prop ) prop.Kill( hit );
+			else if ( victim.Components.Get<Component.IDamageable>( FindMode.EverythingInSelfAndDescendants ) is { } other )
+			{
+				hit.Damage = 1e6f;
+				other.OnDamage( hit );
+			}
+			else victim.Destroy();
+		}
 		catch ( Exception ex ) { EchoLog.Warning( $"Couldn't kill '{victim.Name}': {ex.Message}" ); }
 	}
 
