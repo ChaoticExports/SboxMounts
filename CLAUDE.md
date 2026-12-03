@@ -24,6 +24,10 @@ These are Dylan's standing rules. They override defaults in skills and tools.
 - A mount DLL can't load extra NuGet DLLs next to it: vendor small dependencies as source (check licenses: MIT/Apache/BSD fine; note GPL in `knowledge/tools.md` before using).
 - Build and test mounts on Dylan's PC (Windows, .NET 10 SDK, s&box installed at `D:\SteamLibrary\steamapps\common\sbox`). Close s&box before deploying: it locks mount DLLs.
 
+## Bootstrap exception
+
+The first PR (repo setup, 2026-12-03) created all of `knowledge/` and several topics at once, written by the kickoff thread acting as Librarian. From then on rules 3 and "one topic per PR" apply without exception.
+
 ## Branches and PRs
 
 - Branch names: `<type>/<short-topic>`, e.g. `mount/paradox-textures`, `skill/engine-unity`, `knowledge/hitman-rpkg`.

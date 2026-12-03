@@ -8,8 +8,9 @@
 - [ ] No secrets, tokens, or personal paths beyond Dylan's known Steam/s&box paths.
 
 ## Mount code
+- [ ] csproj carries `<AssemblyMetadata Include="Ident" ...>` and a unique `MountFolderName` (no leftover `Template` names).
 - [ ] Game located via Steam app id (`IsAppInstalled`/`GetFileSystem`), not hard-coded paths.
-- [ ] Reads in place: no bulk extraction to disk; file handles closed in `Shutdown`.
+- [ ] Reads in place: no bulk extraction to disk; archives read with `OpenRead` + seek, never `ReadAllBytes`; file handles closed in `Shutdown`.
 - [ ] Mount DLL has no runtime NuGet dependencies; vendored source has a compatible license recorded in `knowledge/tools.md` (via request).
 - [ ] Bounds checks on every offset/size read from game files; corrupt data logs and skips instead of crashing s&box.
 - [ ] Coordinate system and units converted (Z-up, inches).

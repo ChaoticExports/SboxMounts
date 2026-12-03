@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Rename: AssemblyName must be package.local.<ident> -->
+  <!-- Rename with the mount: AssemblyName (convention: package.local.<ident>), RootNamespace, MountFolderName, the Ident metadata below, and this file name. -->
   <PropertyGroup>
     <AssemblyName>package.local.template</AssemblyName>
     <RootNamespace>Sandbox.Mounting.Template</RootNamespace>
@@ -12,6 +12,12 @@
     <SboxDir Condition="'$(SboxDir)' == ''">D:\SteamLibrary\steamapps\common\sbox</SboxDir>
     <DeployToSbox Condition="'$(DeployToSbox)' == ''">true</DeployToSbox>
   </PropertyGroup>
+
+  <!-- REQUIRED: s&box only loads DLLs in mounts\<Folder>\ that carry an "Ident" AssemblyMetadata.
+       Without it the mount is silently skipped (engine/Sandbox.Engine/Game/Mount/Directory.cs, LoadAssemblies). -->
+  <ItemGroup>
+    <AssemblyMetadata Include="Ident" Value="local.template" />
+  </ItemGroup>
 
   <!-- Compile against the installed engine so the mount matches the build it runs in. -->
   <ItemGroup>

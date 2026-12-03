@@ -19,7 +19,11 @@ public class TemplateMount : BaseGameMount
 
 	protected override void Initialize( InitializeContext context )
 	{
-		if ( !context.IsAppInstalled( AppId ) ) return;
+		if ( !context.IsAppInstalled( AppId ) )
+		{
+			Log.Info( $"{Title} (app {AppId}) is not installed in Steam; mount disabled" );
+			return;
+		}
 		_fs = context.GetFileSystem( AppId );         // read-only view of the install folder
 		IsInstalled = _fs is not null;
 	}
@@ -42,7 +46,11 @@ public class TemplateMount : BaseGameMount
 	internal BaseFileSystem Files => _fs ?? throw new InvalidOperationException( "Not mounted" );
 }
 
-/// <summary>Example: turns one raw RGBA8 file into a texture. Replace with the real decoder.</summary>
+/// <summary>
+/// Example: turns one small raw RGBA8 file into a texture. Replace with the real decoder.
+/// ReadAllBytes loads the whole file into memory: fine for small loose files only.
+/// Archives must use Host.Files.OpenRead( path ) and seek to the entry.
+/// </summary>
 public class ExampleTextureLoader : ResourceLoader<TemplateMount>
 {
 	readonly string _source;

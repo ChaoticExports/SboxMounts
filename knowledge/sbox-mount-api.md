@@ -13,7 +13,7 @@ Source: `Facepunch/sbox-public` (engine is open source), `engine/Sandbox.Mountin
   - `GetByPath`, `GetAll(ResourceType)`, `RootFolder` — used by the asset browser / spawn menu.
 - **`InitializeContext`**
   - `IsAppInstalled(appid)`, `IsDlcInstalled(appid)` — via Steam. **Only Steam installs are detected.** Dedicated servers instead use a `Path` from `config/mounts.json`.
-  - `GetFileSystem(appid)` → a **read-only virtual filesystem rooted at the install dir**. Mount code never needs a real path.
+  - `GetFileSystem(appid)` → a **read-only virtual filesystem rooted at the install dir** (`BaseFileSystem`). Use `OpenRead(path)` + seek for archives; `ReadAllBytes` loads the whole file into memory. `GetFullPath("")` returns null on this read-only wrapper; tw3 (`Witcher3Mount.cs` ~162-180) falls back to `FileStream.Name` from an opened stream when it needs a real path (e.g. memory-mapping).
 - **`ResourceLoader` / `ResourceLoader<TMount>`** — one per asset. Override `Load()` or `LoadAsync()` to return the engine object (`Model`, `Texture`, `Material`, `SoundEvent`, `Scene`, `PrefabFile`, `Surface`, a `GameResource`...). Result is cached. Override `ResolveChild(name, out type)` for lazily derived resources (e.g. `model.vmdl/anim/walk`), so huge games don't need every path registered up front.
 
 ## Read in place, not copied
@@ -26,12 +26,13 @@ Observed in Dylan's install (`D:\SteamLibrary\steamapps\common\sbox\mounts\`) an
 
 ```
 <sbox>\mounts\<Name>\
-    package.local.<ident>.dll     # the mount assembly
+    package.local.<ident>.dll     # the mount assembly (any *.dll with Ident metadata)
     Assets\shaders\*.shader_c     # optional compiled custom shaders
     Mounts\<ident>\thumbs\        # generated thumbnails
 ```
 
-- Build a .NET 10 class library named `package.local.<ident>` that references `Sandbox.Engine`, `Sandbox.System`, `Sandbox.Filesystem`, `Sandbox.Mounting` from `<sbox>\bin\managed\` with `Private=false`.
+- **Required:** the assembly must carry `[assembly: AssemblyMetadata("Ident", "local.<ident>")]` (csproj: `<AssemblyMetadata Include="Ident" Value="local.<ident>" />`). `Directory.LoadAssemblies` skips any DLL in `mounts\<Folder>\` without it, silently. tw3 uses `local.witcher3`, blam `halo_blam_mount`.
+- Build a .NET 10 class library (convention: named `package.local.<ident>`; the loader doesn't enforce the name, blam ships `blam.dll`) that references `Sandbox.Engine`, `Sandbox.System`, `Sandbox.Filesystem`, `Sandbox.Mounting` from `<sbox>\bin\managed\` with `Private=false`.
 - **Only the one DLL is loaded** — no side-by-side dependency DLLs. Vendor dependencies as source.
 - Close s&box and the editor before deploying (DLL is locked).
 - Per-mount settings: `<sbox>\config\mounts.json` (empty `{}` on Dylan's PC today).

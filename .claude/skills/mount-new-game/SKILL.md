@@ -22,7 +22,8 @@ Use the fingerprints in `knowledge/recipe.md` §1. Then load the matching sub-sk
 
 ## 2. Create the mount project
 - Branch `mount/<ident>-<step>`. Never a worktree.
-- Copy `templates/mount-template/` to `mounts/<GameName>/`, rename `Ident`, `Title`, `AppId`, assembly name `package.local.<ident>`.
+- Copy `templates/mount-template/` to `mounts/<GameName>/` and rename everything: in the .cs `Ident`, `Title`, `AppId`, class names, namespace; in the csproj `AssemblyName` (`package.local.<ident>`), `RootNamespace`, `MountFolderName` (= `<GameName>`), the `Ident` AssemblyMetadata (`local.<ident>`), and the csproj file name.
+- Exit check: after build, the DLL is in `<sbox>\mounts\<GameName>\` (not `mounts\Template\`) and the s&box log shows the mount's ident. A mount that builds but never appears almost always lacks the `Ident` metadata.
 - Build on Dylan's PC (Remote Control session in `D:\CursorProjectsD\SBoxMounter`, which holds the repo checkout): `dotnet build mounts/<GameName> -p:SboxDir="D:\SteamLibrary\steamapps\common\sbox"`. Needs .NET 10 SDK; if missing, install it (free) and note it in the retro.
 
 ## 3. Vertical slice (one spawnable textured prop)

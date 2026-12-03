@@ -6,7 +6,7 @@ Everything here is **local only**. A mount reads the game's own Steam install in
 
 ## How a mount works (one paragraph)
 
-s&box loads mount DLLs from `<sbox>\mounts\<Name>\package.local.<ident>.dll`. Each one subclasses `Sandbox.Mounting.BaseGameMount`: `Initialize` asks Steam whether the app is installed, `Mount` gets a **read-only view of the install folder** and registers resource paths (`mount://<ident>/...`), and a `ResourceLoader` per asset decodes the original file into a `Model`, `Texture`, `SoundEvent`, `Scene`, etc. only when something asks for it. Details: [knowledge/sbox-mount-api.md](knowledge/sbox-mount-api.md).
+s&box loads mount DLLs from `<sbox>\mounts\<Name>\` (each must carry an `Ident` assembly metadata attribute). Each one subclasses `Sandbox.Mounting.BaseGameMount`: `Initialize` asks Steam whether the app is installed, `Mount` gets a **read-only view of the install folder** and registers resource paths (`mount://<ident>/...`), and a `ResourceLoader` per asset decodes the original file into a `Model`, `Texture`, `SoundEvent`, `Scene`, etc. only when something asks for it. Details: [knowledge/sbox-mount-api.md](knowledge/sbox-mount-api.md).
 
 ## Layout
 
