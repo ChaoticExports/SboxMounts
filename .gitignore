@@ -1,6 +1,7 @@
 # Never commit game content. Mounts read the player's install in place.
 *.rpkg
 *.assets
+# (vendor/Tpk/classdata.tpk is a type database, not game content: OK to commit)
 *.resS
 *.resource
 *.pak

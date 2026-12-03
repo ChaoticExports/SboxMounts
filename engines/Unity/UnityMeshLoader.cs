@@ -1,0 +1,296 @@
+using AssetsTools.NET;
+using AssetsTools.NET.Extra;
+using Sandbox;
+using Sandbox.Mounting;
+
+namespace SboxMounts.Unity;
+
+/// <summary>
+/// Unity Mesh -> s&box Model. Static meshes only for now (skinning is the next step).
+/// Unity is Y-up, left-handed, metres; s&box is Z-up, right-handed, inches.
+/// </summary>
+public class UnityMeshLoader : ResourceLoader<UnityGameMount>
+{
+	public const float MetresToInches = 39.3701f;
+
+	readonly string _file;
+	readonly long _pathId;
+
+	public UnityMeshLoader( string file, long pathId )
+	{
+		_file = file;
+		_pathId = pathId;
+	}
+
+	/// <summary>Unity (x right, y up, z forward) -> s&box (x forward, y left, z up). This mirrors, so triangle winding flips too.</summary>
+	public static Vector3 ConvertDirection( float x, float y, float z ) => new( z, -x, y );
+
+	protected override async Task<object> LoadAsync()
+	{
+		UnityMeshData data;
+		List<AssetPPtr> materialPtrs;
+		lock ( Host.Gate )
+		{
+			var inst = Host.File( _file );
+			var field = Host.Assets.GetBaseField( inst, _pathId );
+			data = UnityMeshData.Read( Host, field );
+			materialPtrs = Host.MaterialsFor( inst, _pathId );
+		}
+
+		var builder = Model.Builder.WithName( Path );
+		var collisionVerts = new List<Vector3>();
+		var collisionIdx = new List<int>();
+
+		for ( var s = 0; s < data.SubMeshes.Count; s++ )
+		{
+			var sub = data.SubMeshes[s];
+			var material = s < materialPtrs.Count ? await UnityMaterials.LoadAsync( Host, materialPtrs[s] ) : null;
+			material ??= Material.Load( "materials/default.vmat" );
+
+			// Re-index the submesh's vertex range so each engine mesh only carries the vertices it uses.
+			var remap = new Dictionary<int, int>();
+			var vertices = new List<Vertex>();
+			var indices = new int[sub.Indices.Length];
+			var min = new Vector3( float.MaxValue );
+			var max = new Vector3( float.MinValue );
+			for ( var i = 0; i < sub.Indices.Length; i++ )
+			{
+				var src = sub.Indices[i];
+				if ( (uint)src >= (uint)data.VertexCount )
+					throw new InvalidDataException( $"{Path}: index {src} out of range ({data.VertexCount} vertices)" );
+
+				if ( !remap.TryGetValue( src, out var dst ) )
+				{
+					dst = vertices.Count;
+					remap[src] = dst;
+					var v = data.Vertex( src );
+					vertices.Add( v );
+					min = Vector3.Min( min, v.Position );
+					max = Vector3.Max( max, v.Position );
+				}
+				indices[i] = dst;
+			}
+
+			// Flip winding (the axis conversion mirrors).
+			for ( var t = 0; t + 2 < indices.Length; t += 3 )
+				(indices[t + 1], indices[t + 2]) = (indices[t + 2], indices[t + 1]);
+
+			if ( vertices.Count == 0 ) continue;
+
+			var mesh = new Mesh( material );
+			mesh.CreateVertexBuffer( vertices.Count, vertices.ToArray().AsSpan() );
+			mesh.CreateIndexBuffer( indices.Length, indices.AsSpan() );
+			// CreateVertexBuffer doesn't compute bounds; without this the mesh is culled as a point (learned in the tw3 mount).
+			mesh.Bounds = new BBox( min, max );
+			builder.AddMesh( mesh );
+
+			var baseIndex = collisionVerts.Count;
+			collisionVerts.AddRange( vertices.Select( v => v.Position ) );
+			collisionIdx.AddRange( indices.Select( i => i + baseIndex ) );
+		}
+
+		// Physics so the prop can be spawned and picked up in Sandbox: a convex hull of the render vertices.
+		if ( collisionVerts.Count >= 4 )
+			builder.AddCollisionHull( collisionVerts );
+
+		builder.WithMass( 20 );
+		return builder.Create();
+	}
+}
+
+/// <summary>Decoded Unity mesh: vertex channels + per-submesh index lists.</summary>
+public sealed class UnityMeshData
+{
+	public int VertexCount;
+	public Vector3[] Positions = [];
+	public Vector3[]? Normals;
+	public Vector4[]? Tangents;
+	public Vector2[]? Uv0;
+	public Vector2[]? Uv1;
+	public Color32[]? Colors;
+	public List<SubMesh> SubMeshes = new();
+
+	public record SubMesh( int[] Indices );
+
+	public Vertex Vertex( int i )
+	{
+		var uv0 = Uv0 is null ? default : Uv0[i];
+		var uv1 = Uv1 is null ? default : Uv1[i];
+		return new Vertex
+		{
+			Position = Positions[i],
+			Normal = Normals is null ? Vector3.Up : Normals[i],
+			Tangent = Tangents is null ? new Vector4( 1, 0, 0, 1 ) : Tangents[i],
+			TexCoord0 = new Vector4( uv0.x, uv0.y, 0, 0 ),
+			TexCoord1 = new Vector4( uv1.x, uv1.y, 0, 0 ),
+			Color = Colors is null ? Color32.White : Colors[i],
+		};
+	}
+
+	// Unity 2019+ vertex channel order.
+	const int ChPosition = 0, ChNormal = 1, ChTangent = 2, ChColor = 3, ChUv0 = 4, ChUv1 = 5;
+
+	public static UnityMeshData Read( UnityGameMount host, AssetTypeValueField mesh )
+	{
+		var name = mesh["m_Name"].AsString;
+		var compression = mesh["m_MeshCompression"];
+		if ( !compression.IsDummy && compression.AsInt != 0 )
+			throw new NotSupportedException( $"{name}: compressed meshes (m_MeshCompression={compression.AsInt}) aren't supported yet" );
+
+		var vd = mesh["m_VertexData"];
+		var vertexCount = (int)vd["m_VertexCount"].AsUInt;
+
+		// Vertex bytes are inline (m_DataSize) or streamed into the .resS side file (m_StreamData).
+		byte[] vbytes = vd["m_DataSize"].AsByteArray;
+		var streamData = mesh["m_StreamData"];
+		if ( (vbytes is null || vbytes.Length == 0) && !streamData.IsDummy && !string.IsNullOrEmpty( streamData["path"].AsString ) )
+			vbytes = host.ReadStreamed( streamData["path"].AsString, (long)streamData["offset"].AsULong, streamData["size"].AsUInt );
+		vbytes ??= [];
+
+		// Channels: stream, offset, format, dimension
+		var channels = new List<(int Stream, int Offset, int Format, int Dim)>();
+		foreach ( var c in vd["m_Channels.Array"].Children )
+			channels.Add( (c["stream"].AsInt, c["offset"].AsInt, c["format"].AsInt, c["dimension"].AsInt & 0xF) );
+
+		// Per-stream stride and start offset (streams are packed back to back, 16-byte aligned).
+		var streamCount = channels.Count == 0 ? 0 : channels.Max( c => c.Stream ) + 1;
+		var strides = new int[streamCount];
+		var starts = new int[streamCount];
+		foreach ( var c in channels.Where( c => c.Dim > 0 ) )
+			strides[c.Stream] += c.Dim * FormatSize( c.Format );
+		var offset = 0;
+		for ( var s = 0; s < streamCount; s++ )
+		{
+			starts[s] = offset;
+			offset += vertexCount * strides[s];
+			offset = (offset + 15) & ~15;
+		}
+
+		float[]? Read( int channel )
+		{
+			if ( channel >= channels.Count ) return null;
+			var c = channels[channel];
+			if ( c.Dim == 0 ) return null;
+			var size = FormatSize( c.Format );
+			var result = new float[vertexCount * c.Dim];
+			for ( var v = 0; v < vertexCount; v++ )
+			{
+				var basePos = starts[c.Stream] + v * strides[c.Stream] + c.Offset;
+				for ( var d = 0; d < c.Dim; d++ )
+				{
+					var p = basePos + d * size;
+					if ( p + size > vbytes.Length ) throw new InvalidDataException( $"{name}: vertex data too short" );
+					result[v * c.Dim + d] = ReadComponent( vbytes, p, c.Format );
+				}
+			}
+			return result;
+		}
+
+		var data = new UnityMeshData { VertexCount = vertexCount };
+
+		var pos = Read( ChPosition ) ?? throw new InvalidDataException( $"{name}: no positions" );
+		var pDim = channels[ChPosition].Dim;
+		data.Positions = new Vector3[vertexCount];
+		for ( var i = 0; i < vertexCount; i++ )
+			data.Positions[i] = ConvertPosition( pos[i * pDim], pos[i * pDim + 1], pos[i * pDim + 2] );
+
+		if ( Read( ChNormal ) is { } nrm )
+		{
+			var d = channels[ChNormal].Dim;
+			data.Normals = new Vector3[vertexCount];
+			for ( var i = 0; i < vertexCount; i++ )
+				data.Normals[i] = UnityMeshLoader.ConvertDirection( nrm[i * d], nrm[i * d + 1], nrm[i * d + 2] ).Normal;
+		}
+
+		if ( Read( ChTangent ) is { } tan )
+		{
+			var d = channels[ChTangent].Dim;
+			data.Tangents = new Vector4[vertexCount];
+			for ( var i = 0; i < vertexCount; i++ )
+			{
+				var t = UnityMeshLoader.ConvertDirection( tan[i * d], tan[i * d + 1], tan[i * d + 2] ).Normal;
+				// Handedness: the axis mirror and the V flip below each flip the bitangent, so the sign stays. Verify visually.
+				var w = d > 3 ? tan[i * d + 3] : 1f;
+				data.Tangents[i] = new Vector4( t, w );
+			}
+		}
+
+		data.Uv0 = ReadUv( Read( ChUv0 ), ChUv0 );
+		data.Uv1 = ReadUv( Read( ChUv1 ), ChUv1 );
+
+		if ( Read( ChColor ) is { } col )
+		{
+			var d = channels[ChColor].Dim;
+			data.Colors = new Color32[vertexCount];
+			for ( var i = 0; i < vertexCount; i++ )
+				data.Colors[i] = (Color32)new Color( col[i * d], col[i * d + 1], col[i * d + 2], d > 3 ? col[i * d + 3] : 1 );
+		}
+
+		Vector2[]? ReadUv( float[]? uv, int channel )
+		{
+			if ( uv is null ) return null;
+			var d = channels[channel].Dim;
+			var result = new Vector2[vertexCount];
+			// Unity's UV origin is bottom-left; s&box samples top-left.
+			for ( var i = 0; i < vertexCount; i++ )
+				result[i] = new Vector2( uv[i * d], 1f - uv[i * d + 1] );
+			return result;
+		}
+
+		// Indices
+		var indexBytes = mesh["m_IndexBuffer.Array"].AsByteArray ?? [];
+		var use32 = mesh["m_IndexFormat"].AsInt == 1;
+		var indexSize = use32 ? 4 : 2;
+		foreach ( var sm in mesh["m_SubMeshes.Array"].Children )
+		{
+			var firstByte = (int)sm["firstByte"].AsUInt;
+			var count = (int)sm["indexCount"].AsUInt;
+			var topology = sm["topology"].AsInt;
+			var baseVertex = (int)sm["baseVertex"].AsUInt;
+			if ( topology != 0 ) continue; // triangles only
+			if ( firstByte + count * indexSize > indexBytes.Length ) throw new InvalidDataException( $"{name}: index buffer too short" );
+
+			var idx = new int[count];
+			for ( var i = 0; i < count; i++ )
+			{
+				var p = firstByte + i * indexSize;
+				idx[i] = (use32 ? (int)BitConverter.ToUInt32( indexBytes, p ) : BitConverter.ToUInt16( indexBytes, p )) + baseVertex;
+			}
+			data.SubMeshes.Add( new SubMesh( idx ) );
+		}
+
+		return data;
+	}
+
+	static Vector3 ConvertPosition( float x, float y, float z ) => UnityMeshLoader.ConvertDirection( x, y, z ) * UnityMeshLoader.MetresToInches;
+
+	/// <summary>Unity 2019+ VertexFormat sizes.</summary>
+	static int FormatSize( int format ) => format switch
+	{
+		0 => 4, // Float32
+		1 => 2, // Float16
+		2 or 3 => 1, // UNorm8, SNorm8
+		4 or 5 => 2, // UNorm16, SNorm16
+		6 or 7 => 1, // UInt8, SInt8
+		8 or 9 => 2, // UInt16, SInt16
+		10 or 11 => 4, // UInt32, SInt32
+		_ => throw new NotSupportedException( $"vertex format {format}" )
+	};
+
+	static float ReadComponent( byte[] b, int p, int format ) => format switch
+	{
+		0 => BitConverter.ToSingle( b, p ),
+		1 => (float)BitConverter.ToHalf( b, p ),
+		2 => b[p] / 255f,
+		3 => Math.Max( (sbyte)b[p] / 127f, -1f ),
+		4 => BitConverter.ToUInt16( b, p ) / 65535f,
+		5 => Math.Max( BitConverter.ToInt16( b, p ) / 32767f, -1f ),
+		6 => b[p],
+		7 => (sbyte)b[p],
+		8 => BitConverter.ToUInt16( b, p ),
+		9 => BitConverter.ToInt16( b, p ),
+		10 => BitConverter.ToUInt32( b, p ),
+		11 => BitConverter.ToInt32( b, p ),
+		_ => throw new NotSupportedException( $"vertex format {format}" )
+	};
+}
