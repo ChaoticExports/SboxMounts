@@ -23,6 +23,7 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 	CapsuleCollider _collider;
 	GameObject? _toolModel;
 	LineRenderer? _beam;
+	readonly List<Vector3> _beamPoints = new();
 	int _nextAction;
 	Ray? _shotAim;
 	EchoTape.Sample _pose;
@@ -79,8 +80,8 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 	}
 
 	/// <summary>
-	/// Sandbox tools (toolgun, physgun, camera...) assume a player owner (undo, screen, grab state), so echoes don't
-	/// carry them; a toolgun spawn still comes back through the taped Spawn action.
+	/// Sandbox tools (toolgun, physgun, camera...) assume a player owner (undo, screen, grab state), so echoes show
+	/// them in hand (ShowTool) but never create or fire them; their effects come back as taped spawns and carries.
 	/// </summary>
 	internal static bool IsTool( BaseCombatWeapon weapon )
 	{
@@ -109,7 +110,8 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 		if ( _finished ) { _finished = false; GameObject.Enabled = true; }
 
 		_pose = Tape.At( time );
-		_collider.End = Vector3.Up * (_pose.Ducking ? 36f : 56f);
+		var top = Vector3.Up * (_pose.Ducking ? 36f : 56f);
+		if ( _collider.End != top ) _collider.End = top;
 		WorldPosition = _pose.Position;
 		WorldRotation = Rotation.FromYaw( _pose.Yaw );
 
@@ -205,9 +207,17 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 			_beam.Width = 1.5f;
 		}
 		_beam!.Enabled = true;
-		_beam.VectorPoints = new List<Vector3> { _toolModel!.WorldPosition + _toolModel.WorldRotation.Forward * 12f, target.Value };
+		// LineRenderer points are local to its GameObject (the echo).
+		_beamPoints.Clear();
+		_beamPoints.Add( WorldTransform.PointToLocal( _toolModel!.WorldPosition + _toolModel.WorldRotation.Forward * 12f ) );
+		_beamPoints.Add( WorldTransform.PointToLocal( target.Value ) );
+		_beam.VectorPoints = _beamPoints;
 	}
 
+	/// <remarks>
+	/// Damage from other echoes counts too: a later echo's taped shot that hits an earlier echo hit it during the run as
+	/// well, so the loop stays the same each cycle.
+	/// </remarks>
 	void IDamageable.OnDamage( in DamageInfo damage )
 	{
 		if ( _dead ) return;
@@ -226,9 +236,14 @@ public sealed class EchoGhost : Component, BaseCombatWeapon.IHolder, Component.I
 		var physics = AddComponent<ModelPhysics>();
 		physics.Renderer = _body;
 		physics.Model = _body.Model;
+		// The hit's push goes to the body part nearest the hit, not to every part.
 		if ( damage.Impulse is { } impulse )
-			foreach ( var body in physics.Bodies )
-				if ( body.Component.IsValid() ) body.Component.ApplyImpulse( impulse );
+		{
+			var hit = damage.Position;
+			var nearest = physics.Bodies.Where( b => b.Component.IsValid() )
+				.OrderBy( b => b.Component.WorldPosition.Distance( hit ) ).FirstOrDefault();
+			if ( nearest.Component.IsValid() ) nearest.Component.ApplyImpulse( impulse );
+		}
 	}
 
 	/// <summary>The prefab a weapon was made from: its own GameObject's, or the nearest ancestor's below the holder.</summary>

@@ -411,7 +411,8 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	{
 		foreach ( var tape in _catalog )
 		{
-			var echo = _echoes.FirstOrDefault( e => e.IsValid() && e.Tape == tape );
+			EchoGhost? echo = null;
+			foreach ( var e in _echoes ) if ( e.IsValid() && e.Tape == tape ) { echo = e; break; }
 			Vector3? beam = null;
 			foreach ( var hold in tape.Holds )
 			{
