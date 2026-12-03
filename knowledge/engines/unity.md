@@ -35,4 +35,4 @@ Read from the graph wiring in Dylan's Paradox Unity project (`Assets/ShaderGraph
 
 Unity DXT5nm normal maps can stay BC3 and be decoded in the shader the way Unity's `UnpackNormalmapRGorAG` does: x = r * a, y = g (then z rebuilt). The same decode handles RGB, BC5 and BC7 normal maps, where a = 1 (`unity_lit.shader` `UnpackUnityNormal`; checked in the PR #15 review). On the complex.shader fallback, DXT5nm (Unity format 12) still can't be bound to `g_tNormal` as is: `UnityMaterials.cs` binds a flat normal there. Handedness against the game is not yet checked (`unity_normal_flip_y` toggles green live).
 
-Last verified: 2026-12-03 (engines/Unity on main @ 9e73ce3; sbox-public main @ dbff264 (2026-12-03); UnityProbe on Dylan's PC)
+Last verified: 2026-12-03 (engines/Unity on main @ 1f5b88b; sbox-public main @ dbff264 (2026-12-03); UnityProbe on Dylan's PC)

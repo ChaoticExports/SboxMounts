@@ -23,7 +23,9 @@
 
 - In the game the cel look is not a material shader. It is a URP Full Screen Pass renderer feature, "Cell Shade Trial" on `Settings/PC_Renderer.asset`, shader `Assets/Paradox/Art/CellShading/CellShadeTrial.shader`, material `CellShadeTrial_B` (read in Dylan's Unity project, 2026-12-03). It bands luminance in log2 steps, inks depth and normal edges, and adds a rim, before transparents.
 - Ported as `mounts/ParadoxProject/Shaders/paradox_cellshade.shader`, drawn by `ParadoxCellShade` (a `BasePostProcess`, see `../sbox-mount-api.md` "Post-processing from a mount").
-- Dylan found B's values weaker in s&box than in the game, with thin outlines (in-game feedback 2026-12-03), so the defaults in `ParadoxCellShade.cs` lean towards variant `CellShadeTrial_C`. Live tuning: `paradox_cellshade_set <name> <value>`, `paradox_cellshade_set reset`; `paradox_cellshade 0` turns it off. Final values await Dylan's tuning.
+- Dylan found B's values weaker in s&box than in the game, with thin outlines (in-game feedback 2026-12-03). So the runtime defaults in `ParadoxCellShade.cs` (main @ 1f5b88b) push bands, ink and rim towards variant `CellShadeTrial_C`. For example, BandStrength and EdgeStrength are 1 (B: 0.6), EdgeInk is 0.08 (B: 0.15) and EdgePixels is 1.6 (B: 1). The `Default()`s in the `.shader` are still B's.
+- Ink width is fractional since PR #20. Before that, EdgePixels snapped to whole pixels: Dylan saw no difference between 1, 1.1 and 1.2. The shader now blends the edges at the two whole-pixel widths around the value and fades the one-pixel edge below 1. The width scales with viewport height / 1080. Open PR #22 would set the EdgePixels default to 1 (not merged when this was written).
+- Live tuning: `paradox_cellshade_set <name> <value>` (values are clamped) and `paradox_cellshade_set reset`. `paradox_cellshade 0` turns the pass off. Final values await Dylan's tuning.
 
 ## Mount approach
 - Vendor AssetsTools.NET (MIT) source; open the serialized files read-only from the Steam install. Built-in types (Texture2D, Mesh, Material, AudioClip, AnimationClip, GameObject, Transform, MeshRenderer, SkinnedMeshRenderer) via `classdata.tpk` (AssetRipper/Tpk nightly; see `../engines/unity.md`).
@@ -34,4 +36,4 @@
 - Scenes: `level0` hierarchy → s&box map via `SceneLoader` (`engines/Unity/UnityLevelLoader.cs`); collision from Unity colliders, LOD0 only.
 - Animations: Generic clips decodable; Humanoid (muscle space) is hard.
 
-Last verified: 2026-12-03 (Dylan's install, sbox.log, UnityProbe, retros of 2026-12-03, PRs #13-#19)
+Last verified: 2026-12-03 (Dylan's install, sbox.log, UnityProbe, retros of 2026-12-03, PRs #13-#20; ParadoxCellShade.cs and paradox_cellshade.shader at main @ 1f5b88b)

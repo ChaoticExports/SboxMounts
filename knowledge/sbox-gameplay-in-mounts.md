@@ -1,6 +1,6 @@
 # Gameplay code in a mount
 
-A mount DLL can carry gameplay, not just assets. Learned on the Paradox echo loop (PRs #6-#10, #13-#17, retro `retros/2026-12-03-paradoxproject-playable-level.md`). Engine facts checked in sbox-public main @ dbff264 (2026-12-03).
+A mount DLL can carry gameplay, not just assets. Learned on the Paradox echo loop (PRs #6-#10, #13-#17, retro `retros/2026-12-03-paradoxproject-playable-level.md`). Engine facts checked in sbox-public main @ dbff264 (2026-12-03). Caveat: dbff264 may differ from the installed build (26.12.01; see `sbox-mount-api.md`, "Custom shaders in a mount"), so items without a playtest cite are unverified on the install.
 
 ## Components and commands
 
@@ -38,7 +38,7 @@ All in `engine/Sandbox.Engine/Scene/Components/Game/`:
 - Sandbox state a mount can only reach by reflection (public in the sandbox package's source, but that assembly isn't referenceable from a mount): `Player.Health`/`Armour`/`MaxHealth` (`[Sync]` floats), `Physgun._state` (`GrabState`: `Active`, `GameObject`, `EndPoint`, ...), `PlayerCarry.Held` (GameObject). Used by the echo loop in PR #13; on other gamemodes it degrades to a no-op.
 - **NPCs** come from the entity spawner (`Spawner/EntitySpawner.cs` `SpawnPrefab`) as root objects tagged `removable` with a `BaseNpc` (namespace `Sandbox.Npcs`) and no `Prop`. NPC corpses come from `BaseNpc.CreateRagdoll` (engine; tag `ragdoll`, a `Prop`) and Sandbox adds `removable` (`GameLoop/GameManager.Npcs.cs`). So a "removable + Prop" filter catches corpses but not live NPCs (PR #16).
 - **Undo** destroys the spawned GameObjects (`Player/UndoSystem/UndoSystem.cs`, `Entry.Run`), so "a taped spawn became invalid" is a usable despawn signal (PR #13).
-- **Leftovers to clear on a world reset:** `Decal` components (the projectile scorch, `/prefabs/engine/scorch.prefab`, is parented to the hit object: `Game/Weapon/ProjectileEntity.cs`), and root objects tagged `effect` (player gibs), `debris`, `ragdoll` or `projectile` (PR #13).
+- **Leftovers to clear on a world reset:** `Decal` components (the projectile scorch, `/prefabs/engine/scorch.prefab`, is parented to the hit object: `game/addons/sandbox/Code/Game/Weapon/ProjectileEntity.cs`), and root objects tagged `effect` (player gibs), `debris`, `ragdoll` or `projectile` (PR #13).
 
 ## Re-creating objects
 
@@ -49,4 +49,4 @@ All in `engine/Sandbox.Engine/Scene/Components/Game/`:
 
 - `new Sandbox.Diagnostics.Logger("ParadoxEcho")` writes to the app log in `D:\SteamLibrary\steamapps\common\sbox\logs\` (`Logging.cs`: `logs/<app>.log`, e.g. `sbox.log`), each line tagged with the logger's name. Reading that file after a playtest replaced asking Dylan what happened.
 
-Last verified: 2026-12-03 (sbox-public main @ dbff264 (2026-12-03), incl. game/addons/sandbox; Paradox playtests on Dylan's PC; PRs #13, #14, #16)
+Last verified: 2026-12-03 (sbox-public main @ dbff264 (2026-12-03), incl. game/addons/sandbox; Paradox playtests on Dylan's PC; PRs #13, #14, #16. Source facts without a playtest cite are unverified on the installed 26.12.01)
