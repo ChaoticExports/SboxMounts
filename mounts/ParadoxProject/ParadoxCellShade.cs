@@ -37,6 +37,44 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 	internal static void Info( string message ) => CelLog.Info( message );
 
 	/// <summary>
+	/// Shader settings. Started from the game's CellShadeTrial_B (BandStrength 0.6, EdgeStrength 0.6, EdgeInk 0.15,
+	/// EdgePixels 1, EdgeDepth 0.03, EdgeNormal 0.45, RimStrength 0.08, Saturation 1.1, BandSoftness 0.16); Dylan found
+	/// that weaker than the game with thin outlines (playtest 2026-12-03), so bands, ink and rim are pushed towards
+	/// CellShadeTrial_C. Distances are Unity metres (converted to inches when set).
+	/// </summary>
+	static readonly Dictionary<string, float> Settings = new()
+	{
+		["BandStops"] = 0.6f,
+		["BandSoftness"] = 0.12f,
+		["BandStrength"] = 1f,
+		["EmissiveCutoff"] = 1.1f,
+		["Saturation"] = 1.15f,
+		["EdgeStrength"] = 1f,
+		["EdgeInk"] = 0.08f,
+		["EdgePixels"] = 1.6f,
+		["EdgeDepth"] = 0.025f,
+		["EdgeNormal"] = 0.3f,
+		["EdgeFadeStart"] = 18f,
+		["EdgeFadeEnd"] = 45f,
+		["RimStrength"] = 0.15f,
+		["RimPower"] = 4f,
+		["RimDistance"] = 10f,
+	};
+
+	[ConCmd( "paradox_cellshade_set", Help = "Paradox Project: set a cel shading value, e.g. paradox_cellshade_set EdgePixels 2 (no arguments lists them)" )]
+	public static void Set( string name = "", float value = 0 )
+	{
+		var key = Settings.Keys.FirstOrDefault( k => k.Equals( name, StringComparison.OrdinalIgnoreCase ) );
+		if ( key is null )
+		{
+			CelLog.Info( "Paradox cel shading: " + string.Join( ", ", Settings.Select( kv => $"{kv.Key} {kv.Value:0.###}" ) ) );
+			return;
+		}
+		Settings[key] = value;
+		CelLog.Info( $"Paradox cel shading: {key} = {value:0.###}" );
+	}
+
+	/// <summary>
 	/// Adds the pass to a built Paradox level, if the compiled shader is deployed in the mount's Assets\shaders.
 	/// Without that check a missing shader would still give a material (Material.FromShader never returns null) and
 	/// the blit would cover every camera with the error shader.
@@ -70,22 +108,8 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 			CelLog.Info( $"The Paradox Project: cel shading pass running ({ShaderPath})" );
 		}
 
-		// CellShadeTrial_B.mat. Distances are Unity metres converted to inches.
-		Attributes.Set( "BandStops", 0.6f );
-		Attributes.Set( "BandSoftness", 0.16f );
-		Attributes.Set( "BandStrength", 0.6f );
-		Attributes.Set( "EmissiveCutoff", 1.1f );
-		Attributes.Set( "Saturation", 1.1f );
-		Attributes.Set( "EdgeStrength", 0.6f );
-		Attributes.Set( "EdgeInk", 0.15f );
-		Attributes.Set( "EdgePixels", 1f );
-		Attributes.Set( "EdgeDepth", 0.03f );
-		Attributes.Set( "EdgeNormal", 0.45f );
-		Attributes.Set( "EdgeFadeStart", 18f * Metre );
-		Attributes.Set( "EdgeFadeEnd", 45f * Metre );
-		Attributes.Set( "RimStrength", 0.08f );
-		Attributes.Set( "RimPower", 4f );
-		Attributes.Set( "RimDistance", 10f * Metre );
+		foreach ( var (name, value) in Settings )
+			Attributes.Set( name, name is "EdgeFadeStart" or "EdgeFadeEnd" or "RimDistance" ? value * Metre : value );
 
 		Blit( BlitMode.WithBackbuffer( _material, Stage.AfterOpaque, 100, false ), "ParadoxCellShade" );
 	}
