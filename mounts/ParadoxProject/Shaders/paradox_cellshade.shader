@@ -78,6 +78,23 @@ PS
 		return 1.0 / max( Depth::GetLinear( pixel ), 0.0001 );
 	}
 
+	// Ink at a given width: depth silhouettes (Laplacian of inverse depth, zero on planes) and normal creases.
+	float EdgeAt( float2 pixel, float eye, float3 n, float step )
+	{
+		float2 pL = pixel - float2( step, 0 ), pR = pixel + float2( step, 0 );
+		float2 pD = pixel - float2( 0, step ), pU = pixel + float2( 0, step );
+
+		float ic = 1.0 / max( eye, 0.0001 );
+		float lap = abs( InvDepth( pL ) + InvDepth( pR ) + InvDepth( pD ) + InvDepth( pU ) - 4.0 * ic ) / ic;
+		float depthEdge = smoothstep( EdgeDepth, EdgeDepth * 2.0, lap );
+
+		float crease = 1.0 - min( min( dot( n, Normals::Sample( int2( pL ) ) ), dot( n, Normals::Sample( int2( pR ) ) ) ),
+		                          min( dot( n, Normals::Sample( int2( pD ) ) ), dot( n, Normals::Sample( int2( pU ) ) ) ) );
+		float normalEdge = smoothstep( EdgeNormal, EdgeNormal * 1.6, crease );
+
+		return max( depthEdge, normalEdge );
+	}
+
 	float4 MainPs( PixelInput input ) : SV_Target0
 	{
 		float2 pixel = input.position.xy;
@@ -104,20 +121,16 @@ PS
 		col = lerp( lumaNow.xxx, col, lerp( 1.0, Saturation, emissiveKeep ) );
 
 		// ---- 2. Ink lines ---------------------------------------------------------------
-		float step = max( 1.0, round( EdgePixels * ( g_vViewportSize.y / 1080.0 ) ) );
-		float2 pL = pixel - float2( step, 0 ), pR = pixel + float2( step, 0 );
-		float2 pD = pixel - float2( 0, step ), pU = pixel + float2( 0, step );
-
-		float ic = 1.0 / max( eye, 0.0001 );
-		float lap = abs( InvDepth( pL ) + InvDepth( pR ) + InvDepth( pD ) + InvDepth( pU ) - 4.0 * ic ) / ic;
-		float depthEdge = smoothstep( EdgeDepth, EdgeDepth * 2.0, lap );
-
+		// Width in pixels can be fractional: blend the edges found at the two whole-pixel widths around it
+		// (below one pixel, fade the one-pixel edge), so EdgePixels 1.2 is a little heavier than 1.
 		float3 n = Normals::Sample( int2( pixel ) );
-		float crease = 1.0 - min( min( dot( n, Normals::Sample( int2( pL ) ) ), dot( n, Normals::Sample( int2( pR ) ) ) ),
-		                          min( dot( n, Normals::Sample( int2( pD ) ) ), dot( n, Normals::Sample( int2( pU ) ) ) ) );
-		float normalEdge = smoothstep( EdgeNormal, EdgeNormal * 1.6, crease );
-
-		float edge = max( depthEdge, normalEdge );
+		float width = max( EdgePixels * ( g_vViewportSize.y / 1080.0 ), 0.25 );
+		float lo = max( floor( width ), 1.0 );
+		float edge = EdgeAt( pixel, eye, n, lo );
+		if ( width < 1.0 )
+			edge *= width;
+		else if ( frac( width ) > 0.01 )
+			edge = lerp( edge, EdgeAt( pixel, eye, n, lo + 1.0 ), frac( width ) );
 		edge *= 1.0 - smoothstep( EdgeFadeStart, EdgeFadeEnd, eye );
 		edge *= emissiveKeep;
 		col *= lerp( 1.0, EdgeInk, saturate( edge * EdgeStrength ) );
