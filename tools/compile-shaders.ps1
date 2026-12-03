@@ -14,12 +14,14 @@
 #>
 param(
 	[Parameter( Mandatory = $true )][string]$OutDir,
-	[string]$Source = (Join-Path $PSScriptRoot '..\engines\Unity\Shaders'),
+	[string]$Source = '',
 	[string]$Engine = $(if ( $env:FACEPUNCH_ENGINE ) { $env:FACEPUNCH_ENGINE } else { 'D:\SteamLibrary\steamapps\common\sbox' }),
 	[string]$Mount = 'UnityShaders'
 )
 $ErrorActionPreference = 'Stop'
 
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in param defaults, so the default is resolved here.
+if ( -not $Source ) { $Source = Join-Path $PSScriptRoot '..\engines\Unity\Shaders' }
 $Source = (Resolve-Path $Source).Path
 $compiler = Join-Path $Engine 'bin\managed\ShaderCompiler.exe'
 if ( -not (Test-Path $compiler) ) { throw "ShaderCompiler.exe not found under $Engine" }
