@@ -6,6 +6,8 @@ using AssetsTools.NET.Extra;
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> summary
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> mesh <name> [name...]   (exact m_Name, case-insensitive)
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> find <substring>        (list mesh names containing it; * = all)
+//   dotnet run --project tools/UnityProbe -- <Game_Data dir> level [level0]
+//       Build scene list, renderer/static-batch counts, lights by type and "spawn" GameObjects of one scene file.
 //   dotnet run --project tools/UnityProbe -- <Game_Data dir> mipcheck <file> <pathId> <outDir>
 //       Reverses a Texture2D's mip chain the way UnityTextures.Create does (largest-first -> smallest-first), reads every
 //       mip back at smallest-first offsets and compares it to the original, then writes <outDir>/<name>.dds (standard
@@ -44,6 +46,7 @@ switch ( mode )
 	case "summary": Summary(); break;
 	case "find": Find( args[2] ); break;
 	case "mesh": Meshes( args.Skip( 2 ).ToArray() ); break;
+	case "level": Level( args.Length > 2 ? args[2] : "level0" ); break;
 	case "mipcheck": MipCheck( args[2], long.Parse( args[3] ), args[4] ); break;
 	default: Console.WriteLine( $"unknown mode {mode}" ); return 1;
 }
@@ -363,6 +366,84 @@ static uint Crc( byte[] d )
 	uint c = 0xFFFFFFFF;
 	foreach ( var b in d ) { c ^= b; for ( int k = 0; k < 8; k++ ) c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1; }
 	return c ^ 0xFFFFFFFF;
+}
+
+void Level( string levelName )
+{
+	var ggm = files.First( f => f.name == "globalgamemanagers" );
+	foreach ( var i in ggm.file.GetAssetsOfType( AssetClassID.BuildSettings ) )
+	{
+		var b = am.GetBaseField( ggm, i );
+		var scenes = b["scenes.Array"].Children.Select( c => c.AsString ).ToList();
+		Console.WriteLine( $"BuildSettings scenes ({scenes.Count}):" );
+		for ( var n = 0; n < scenes.Count; n++ ) Console.WriteLine( $"  level{n} = {scenes[n]}" );
+	}
+
+	var lvl = files.First( f => f.name == levelName );
+	// GameObject active flags and Transform parents, for active-in-hierarchy.
+	var goActive = new Dictionary<long, bool>();
+	var goName = new Dictionary<long, string>();
+	foreach ( var i in lvl.file.GetAssetsOfType( AssetClassID.GameObject ) )
+	{
+		var g = am.GetBaseField( lvl, i );
+		goActive[i.PathId] = g["m_IsActive"].AsBool;
+		goName[i.PathId] = g["m_Name"].AsString;
+	}
+	var parentOfTransform = new Dictionary<long, long>();
+	var goOfTransform = new Dictionary<long, long>();
+	var transformOfGo = new Dictionary<long, long>();
+	foreach ( var type in new[] { AssetClassID.Transform, AssetClassID.RectTransform } )
+		foreach ( var i in lvl.file.GetAssetsOfType( type ) )
+		{
+			var t = am.GetBaseField( lvl, i );
+			parentOfTransform[i.PathId] = t["m_Father.m_PathID"].AsLong;
+			var go = t["m_GameObject.m_PathID"].AsLong;
+			goOfTransform[i.PathId] = go;
+			transformOfGo[go] = i.PathId;
+		}
+	var activeCache = new Dictionary<long, bool>();
+	bool ActiveInHierarchy( long go )
+	{
+		if ( activeCache.TryGetValue( go, out var a ) ) return a;
+		var self = goActive.GetValueOrDefault( go, false );
+		if ( self && transformOfGo.TryGetValue( go, out var tr ) && parentOfTransform.TryGetValue( tr, out var parent ) && parent != 0 && goOfTransform.TryGetValue( parent, out var pgo ) )
+			self = ActiveInHierarchy( pgo );
+		return activeCache[go] = self;
+	}
+
+	int mr = 0, mrActiveEnabled = 0, batched = 0, batchedActive = 0;
+	foreach ( var i in lvl.file.GetAssetsOfType( AssetClassID.MeshRenderer ) )
+	{
+		mr++;
+		var r = am.GetBaseField( lvl, i );
+		var on = r["m_Enabled"].AsBool && ActiveInHierarchy( r["m_GameObject.m_PathID"].AsLong );
+		var sb = r["m_StaticBatchInfo"]["subMeshCount"].AsUInt > 0;
+		if ( on ) mrActiveEnabled++;
+		if ( sb ) batched++;
+		if ( sb && on ) batchedActive++;
+	}
+	Console.WriteLine( $"{levelName}: MeshRenderers {mr}, active+enabled {mrActiveEnabled}; static-batched (m_StaticBatchInfo.subMeshCount>0) {batched}, of which active+enabled {batchedActive}" );
+	int smr = lvl.file.GetAssetsOfType( AssetClassID.SkinnedMeshRenderer ).Count;
+	Console.WriteLine( $"{levelName}: SkinnedMeshRenderers {smr}" );
+
+	var lightTypes = new Dictionary<string, (int All, int On)>();
+	foreach ( var i in lvl.file.GetAssetsOfType( AssetClassID.Light ) )
+	{
+		var l = am.GetBaseField( lvl, i );
+		var t = l["m_Type"].AsInt switch { 0 => "Spot", 1 => "Directional", 2 => "Point", 3 => "Rectangle(area)", 4 => "Disc(area)", var x => $"type{x}" };
+		var bake = l["m_Lightmapping"].IsDummy ? "" : l["m_Lightmapping"].AsInt switch { 1 => "/mixed", 2 => "/baked", 4 => "/realtime", var x => $"/lm{x}" };
+		var key = t + bake;
+		var on = l["m_Enabled"].AsBool && ActiveInHierarchy( l["m_GameObject.m_PathID"].AsLong );
+		var cur = lightTypes.GetValueOrDefault( key );
+		lightTypes[key] = (cur.All + 1, cur.On + (on ? 1 : 0));
+	}
+	Console.WriteLine( $"{levelName}: Lights by type (total / active+enabled): " + string.Join( ", ", lightTypes.OrderByDescending( p => p.Value.All ).Select( p => $"{p.Key} {p.Value.All}/{p.Value.On}" ) ) );
+
+	var spawns = goName.Where( p => p.Value.Contains( "spawn", StringComparison.OrdinalIgnoreCase ) ).ToList();
+	var activeSpawns = spawns.Where( p => ActiveInHierarchy( p.Key ) ).ToList();
+	Console.WriteLine( $"{levelName}: GameObjects named *spawn*: {spawns.Count}, active in hierarchy {activeSpawns.Count}" );
+	foreach ( var g in activeSpawns.GroupBy( p => p.Value ).OrderByDescending( g => g.Count() ).Take( 40 ) )
+		Console.WriteLine( $"  {g.Count(),4} x {g.Key}" );
 }
 
 byte[] ReadSide( string path, long offset, int size )
