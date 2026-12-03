@@ -108,13 +108,13 @@ static class EchoPlayerState
 		{
 			if ( item is not BaseCombatWeapon weapon ) continue;
 			var source = EchoGhost.SourceOf( weapon.GameObject );
-			if ( source is not null && wanted.Remove( source ) )
+			// Weapons with no prefab can't be told apart or re-given (Take skips them too): leave them alone.
+			if ( source is null || wanted.Remove( source ) )
 			{
 				if ( weapon.UsesPrimaryClip ) weapon.Clip1 = weapon.ClipMaxSize;
 				continue;
 			}
-			inventory.Remove( weapon );
-			if ( weapon.IsValid() ) weapon.GameObject.Destroy();
+			inventory.Remove( weapon ); // destroys it
 		}
 		foreach ( var source in wanted )
 			inventory.Pickup( source );

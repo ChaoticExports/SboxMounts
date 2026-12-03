@@ -64,6 +64,7 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 	readonly Dictionary<EchoTape, Dictionary<int, GameObject>> _echoCopies = new();
 	EchoTape.Hold? _hold;
 	GameObject? _holdTarget;
+	Vector3 _heldVelocity, _heldAngularVelocity; // last seen while held: the release is only noticed a sample later
 	readonly HashSet<EchoTape.Hold> _released = new();
 	EchoWeaponHook? _hook;
 	BaseInventoryComponent? _playerInventory;
@@ -374,12 +375,20 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		if ( held is not null && _hold is null && PropRef( held ) is { } prop )
 		{
 			_hold = new EchoTape.Hold { Prop = prop, Start = Clock };
+			_heldVelocity = _heldAngularVelocity = Vector3.Zero;
 			_holdTarget = held;
 			_recording?.Holds.Add( _hold );
 			EchoLog.Info( $"Taped pickup of '{held.Name}' at {Clock:0.0}s" );
 		}
 		if ( _hold is not null && _holdTarget.IsValid() )
+		{
 			_hold.Path.Add( (Clock, _holdTarget!.WorldTransform) );
+			if ( _holdTarget.Components.Get<Rigidbody>( FindMode.EverythingInSelfAndDescendants ) is { } body )
+			{
+				_heldVelocity = body.Velocity;
+				_heldAngularVelocity = body.AngularVelocity;
+			}
+		}
 	}
 
 	void EndHold()
@@ -388,8 +397,8 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		_hold.End = Clock;
 		if ( _holdTarget.IsValid() && _holdTarget!.Components.Get<Rigidbody>( FindMode.EverythingInSelfAndDescendants ) is { } rb )
 		{
-			_hold.ReleaseVelocity = rb.Velocity;
-			_hold.ReleaseAngularVelocity = rb.AngularVelocity;
+			_hold.ReleaseVelocity = _heldVelocity;
+			_hold.ReleaseAngularVelocity = _heldAngularVelocity;
 			_hold.Frozen = !rb.MotionEnabled;
 		}
 		_hold = null;
@@ -442,13 +451,14 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			for ( ; i < tape.Actions.Count && tape.Actions[i].Time <= Clock; i++ )
 			{
 				var a = tape.Actions[i];
-				if ( !_echoCopies.TryGetValue( tape, out var copies ) ) _echoCopies[tape] = copies = new();
 				if ( a.Kind == EchoTape.ActionKind.Spawn && a.Template.IsValid() && Restore( a.Template!, a.At ) is { } go )
 				{
 					_knownProps.Add( go );
+					if ( !_echoCopies.TryGetValue( tape, out var copies ) ) _echoCopies[tape] = copies = new();
 					copies[a.Index] = go;
 				}
-				else if ( a.Kind == EchoTape.ActionKind.Despawn && copies.Remove( a.Index, out var copy ) && copy.IsValid() )
+				else if ( a.Kind == EchoTape.ActionKind.Despawn && _echoCopies.TryGetValue( tape, out var made )
+					&& made.Remove( a.Index, out var copy ) && copy.IsValid() )
 					copy.Destroy();
 			}
 			_spawnCursor[tape] = i;
@@ -514,8 +524,12 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 			else
 			{
 				live.WorldTransform = at;
+				// The template is the prop as it was at timeline start, frozen or not (physgun freezes persist otherwise).
+				var motion = template.IsValid() && template.Components.Get<Rigidbody>( FindMode.EverythingInSelfAndDescendants ) is { } original
+					? original.MotionEnabled : true;
 				foreach ( var rb in live.Components.GetAll<Rigidbody>( FindMode.EverythingInSelfAndDescendants ) )
 				{
+					rb.MotionEnabled = motion;
 					rb.Velocity = Vector3.Zero;
 					rb.AngularVelocity = Vector3.Zero;
 				}
@@ -540,6 +554,10 @@ public sealed class EchoDirector : Component, Sandbox.Internal.IUpdateSubscriber
 		if ( removed > 0 || cleared > 0 ) EchoLog.Info( $"World reset: removed {removed} spawned props, cleared {cleared} decals/debris" );
 	}
 
+	/// <summary>
+	/// Leftovers worth clearing, by the tags the Sandbox gamemode uses (gibs "effect"/"debris", corpses "ragdoll",
+	/// "projectile"). Broad on purpose for this mount; another gamemode's long-lived "effect" objects would go too.
+	/// </summary>
 	static bool IsDebris( GameObject root )
 	{
 		if ( root.Components.Get<PlayerController>( FindMode.EverythingInSelfAndDescendants ) is not null ) return false;

@@ -36,7 +36,7 @@ public class ParadoxProjectMount : UnityGameMount
 
 			go.AddComponent<EchoButton>().Action = kind.Value;
 			// The card readers live in the spawn room (FMF3_SpawnRoom), so this level has the game's safe room.
-			director.SafeRoom = SpawnRoomZone;
+			director.SafeRoom = SpawnRoomZone.Transform( root.WorldTransform );
 			// Pressing traces against colliders; the card readers had none in Unity.
 			if ( go.Components.Get<Collider>() is null && go.Components.Get<ModelRenderer>() is { Model: { } model } )
 			{
