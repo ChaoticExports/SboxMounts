@@ -10,7 +10,8 @@ namespace SboxMounts.ParadoxProject;
 /// rim, before transparents. This draws the port of it (Shaders/paradox_cellshade.shader) after the opaque pass with
 /// CellShadeTrial_B's settings. A post process only runs on a camera's GameObject or inside a volume (one sitting
 /// loose in the level never rendered, playtest 2026-12-03), so the level gets an <see cref="Attach"/> that puts the
-/// pass on the scene's main camera, including a camera that appears later. <c>paradox_cellshade 0</c> turns it off.
+/// pass on the scene's main camera only, including a camera that appears later, and takes it off again
+/// with the level. <c>paradox_cellshade 0</c> turns it off.
 /// </summary>
 public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 {
@@ -50,15 +51,26 @@ public sealed class ParadoxCellShade : BasePostProcess<ParadoxCellShade>
 		go.AddComponent<Attach>();
 	}
 
-	/// <summary>Keeps a <see cref="ParadoxCellShade"/> on the scene's main camera.</summary>
+	/// <summary>
+	/// Keeps a <see cref="ParadoxCellShade"/> on the scene's main camera (other cameras get none) while the level
+	/// exists, and removes the one it added when the level goes, in case the camera outlives it.
+	/// </summary>
 	public sealed class Attach : Component
 	{
+		ParadoxCellShade? _added;
+
 		protected override void OnUpdate()
 		{
 			var camera = Scene.Camera;
-			if ( !camera.IsValid() || camera.GameObject.Components.Get<ParadoxCellShade>() is not null ) return;
-			camera.GameObject.Components.Create<ParadoxCellShade>();
+			if ( !camera.IsValid() || camera.GameObject.Components.Get<ParadoxCellShade>( true ) is not null ) return;
+			_added = camera.GameObject.Components.Create<ParadoxCellShade>();
 			CelLog.Info( $"The Paradox Project: cel shading added to camera '{camera.GameObject.Name}'" );
+		}
+
+		protected override void OnDestroy()
+		{
+			if ( _added.IsValid() ) _added.Destroy();
+			_added = null;
 		}
 	}
 
